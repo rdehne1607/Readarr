@@ -63,7 +63,7 @@ extern "C" __attribute__((visibility("default"))) int StartDirectory() {
     call_once(once,[](){
         try {
             const auto app=setting("SCIM_APP");
-            start(app,8787,setting("SCIM_TOKEN"));
+            start(app,app=="readarr" ? 18787 : 8787,setting("SCIM_TOKEN"));
             if(app=="shoko" && !setting("SHOKARR_SCIM_TOKEN").empty())
                 start("shokarr",8788,setting("SHOKARR_SCIM_TOKEN"));
             result=0;

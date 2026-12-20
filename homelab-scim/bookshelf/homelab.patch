@@ -1,0 +1,3362 @@
+diff --git a/LIBRARY-KEYS.md b/LIBRARY-KEYS.md
+new file mode 100644
+index 0000000..10830d4
+--- /dev/null
++++ b/LIBRARY-KEYS.md
+@@ -0,0 +1,29 @@
++# Native library keys, version 1
++
++Set MEDIA_LIBRARIES to the absolute path of a private JSON object. Its keys are
++lowercase category IDs. Each value is an ordinary native S3 configuration for
++one distinct bucket, using Prefix `refs`, the same Mode as the primary config
++and an independent credential. Use HTTPS. Set MEDIA_PRIMARY_REQUIRED=1.
++Keep the primary settings entry pointed at one of the configured buckets.
++Use the virtual root `/libraries` in this mode, even when the settings screen
++reports a legacy store path. Never create this directory on disk.
++
++* `/libraries/movies/library/Name.mkv` resolves via
++  `refs/movies/library/Name.mkv` in the movies bucket.
++* Each file reference is exactly 64 lowercase ASCII hexadecimal bytes.
++  Resolve its body as `objects/movies/<id>` in that bucket. Never interpret
++  the body as a URL or a free-form key. Directories use trailing slash markers.
++* A write commits a fresh random payload before conditionally publishing the
++  reference. Imports and renames within a library write only references. A
++  library rename never requires renaming the seed. Cross-library links fail.
++* Use `downloads/qbittorrent`, `downloads/sabnzbd` and `library` below
++  each category. Set MEDIA_LIBRARY_TAGS to the comma-separated library IDs in
++  qBittorrent. Send the matching category from the manager. Keep incomplete
++  files local. Use copy imports and disable filesystem hardlinks.
++* Keep a single writer per alias. A rename is a sequence of operations.
++  Recover interrupted moves by checking both references before cleanup.
++  Unlinking a reference retains its payload. Do not expire objects by age.
++  Audit unreferenced objects offline with writers stopped, accounting for
++  backups and version history. Back up refs and objects together.
++* Use a new bucket per library. Existing raw-key data needs an offline
++  migration. Omitting MEDIA_LIBRARIES keeps the original storage mode.
+diff --git a/STORAGE.md b/STORAGE.md
+new file mode 100644
+index 0000000..1dd6b62
+--- /dev/null
++++ b/STORAGE.md
+@@ -0,0 +1,56 @@
++# Storage and OAuth
++
++Build the modified checkout and frontend, then start the application with its regular command. Each application connects to S3 directly. No mount, helper process, preload, privileged device or executable patch is needed. On musl, use the application's normal musl-compatible runtime and dependencies.
++
++## Build and upgrade
++
++* **Radarr, Sonarr, Lidarr, Readarr, Ombi and Jellyfin** use the AWS SDK for .NET. NuGet restores AWSSDK.S3. Deploy the complete publish output, including dependencies and resources.
++* **Bazarr and SABnzbd** use boto3. Install the checkout's requirements in the application environment. Include the media_settings directory with the Python package.
++* **qBittorrent** uses libtorrent disk callbacks. Use the object root for the default save path and enable **Keep incomplete torrents in** with a local directory to upload automatically on completion. Reverse those locations for S3 to local moves. Use **Set location** for an existing torrent. A writable prefix is required for moves in either direction.
++
++Before upgrading, flush pending writes with the previous release and stop it. Back up the settings and local data. Deploy a clean application build. If an older musl installation modified its executable or Python interpreter, replace that executable with a clean build or recreate the virtual environment. Preserve the settings directory, including admin.key and settings.json. Existing primary and primary-ro configurations use the same path identity.
++
++The older archive, library and reader mirror modes are retired. Before switching builds, finish syncing with the old version and save Local only. If the old mode prevents startup, back up settings.json and set only its Mode value to an empty string while stopped. Keep the original files until you have checked the new library. No local data is migrated automatically.
++
++## First start
++
++Set MEDIA_SETTINGS_DIR to an absolute, persistent directory writable by the service account. Use one private directory per instance. For an unprivileged container mount a configuration volume owned by its UID and keep the normal entry point. Open the application's base URL followed by `/media-settings` over HTTPS or loopback. Enter the key from `$MEDIA_SETTINGS_DIR/<application>/admin.key`. Application names are case sensitive, including jellyfin, qBittorrent and sabnzbd. This key controls both authentication and storage. Keep it private.
++
++## Primary S3 storage
++
++1. First start the application without the required-storage flag. Open **Storage and OAuth**. Choose a primary mode. Enter an existing bucket, dedicated prefix without surrounding slashes, region and S3 key pair. A session token is optional. For AWS leave Endpoint blank. For another provider enter an HTTPS origin and select path style if required. HTTP is limited to loopback.
++2. Grant list and read permissions for the prefix. A writer also needs put, copy, delete, multipart and abort permissions. Use a trusted bucket, enable versioning and use a single writer per prefix. Primary mode propagates deletions and renames. Avoid overlapping writable prefixes. Use **Test connection** for a listing check, then **Save settings**. No automatic import or migration takes place.
++3. Restart the application. Use the displayed absolute path ending in `/objects` as described below. Enter it directly if a folder picker cannot browse there. Never create it on disk. Test a disposable file and verify the result in S3. Use copy imports and disable hardlinks. Keep databases, settings and temporary processing caches local.
++4. Set `MEDIA_PRIMARY_REQUIRED=1` on subsequent starts to refuse startup if the SDK, primary configuration or bucket listing check fails. The check runs at startup. Stop writers and use **Flush primary writes** before changing stores. Check for errors, confirm remote objects and restart after saving. An abrupt stop can lose uncommitted writes.
++5. When upgrading a mounted installation, flush and stop the old writer, detach the old mount and remove its startup instructions. Keep the same bucket and prefix. Replace old paths ending in `/primary` with the displayed path in library roots, downloads and remote path mappings. Verify existing objects before scanning or enabling cleanup. A new installation does not migrate local files automatically.
++
++### Application paths
++
++* **Radarr and Sonarr** use the object root for the movie or series library. Use copy imports. Their disk providers support enumeration, metadata, seekable streams and transfers. Media probes use temporary signed object URLs.
++* **Lidarr and Readarr** use the music or book root. Audio tags use seekable streams. Readarr can open EPUB archives from a stream. Keep Calibre databases local.
++* **Jellyfin** accepts library roots through the managed filesystem. Static playback uses a seekable stream with byte ranges. FFmpeg and FFprobe receive time-limited URLs for single-file inputs. Keep transcodes local. Use a read-only prefix for a shared library.
++* **Ombi** accepts `--storage` for database.json and daily logs. Set `OMBI_SQLITE_PATH` to a separate absolute local directory before selecting a remote storage path. Use a private prefix. A read-only store cannot receive logs.
++* **qBittorrent** uses libtorrent disk callbacks. Use the object root for the default save path and enable **Keep incomplete torrents in** with a local directory to upload automatically on completion. Reverse those locations for S3 to local moves. Use **Set location** for an existing torrent. A writable prefix is required for moves in either direction.
++* **SABnzbd** publishes successful jobs under the primary prefix automatically. Keep the Completed Download Folder on a local temporary volume outside the object root. Unpackers and scripts use this working space. It must fit the active jobs. After successful uploads and size verification, the app removes temporary outputs and records their object path in history. Existing keys cause a conflict. Inspect retained files and any partial remote job before retrying.
++* **Bazarr** uses the prefix for subtitles. Configure the absolute custom subtitle folder or an appropriate path mapping. Saving, indexing, reading and deleting subtitles use the SDK. External synchronization programs still require local inputs.
++
++Remote paths only work at integrated call sites. Filesystem watchers, arbitrary plugins, external scripts and tools that only accept local paths cannot resolve these names. Schedule scans for external changes. Signed inputs are temporary bearer URLs valid for up to six hours or the credential lifetime. Protect process arguments and diagnostic logs. Confirm that the provider is reachable by your tools.
++
++### Data access and limitations
++
++* Listing and metadata requests use S3 LIST and HEAD. File reads use ranged requests. There is no local media tree or disk mirror.
++* Random writes buffer at most one 16 MiB dirty block per active file in the SDK. Additional dirty blocks are held as temporary objects under `.media-pending/` in the bucket. Sync and close publish regular objects. Larger files use multipart uploads. Some operations also use server-side copies. A successful write call alone does not establish durability. Flush or close the stream and check for errors. Allow shutdown time for pending multipart operations. Monitor abandoned multipart uploads and leftover staging objects after crashes. Do not delete active staging objects.
++* Multipart uploads group cache blocks into larger parts as needed, up to 10,000 parts of 5 GiB each. Provider and SDK object limits still apply. Free space is synthetic. The bucket provider controls quotas. File ownership and timestamps are server-controlled. Hardlinks, symbolic links and POSIX locks are unsupported. Open files can prevent renames and deletes. Renames use copy, size verification and deletion, and are not atomic. Failure can leave both names. Use a provider with conditional puts, range GETs and multipart copy operations.
++* Avoid primary storage for databases and heavy temporary unpacking. Small random writes can generate substantial S3 requests. Keep the temporary download and unpack cache separate if possible. Test the provider's cost and performance on representative data before a large import. No configuration converts an existing local directory into a bucket automatically.
++
++### qBittorrent moves
++
++With S3 enabled, one ordered disk worker handles both local and remote torrent files. Move requests flush open handles, preflight file conflicts, stream the data and compare sizes and SHA-256 digests. The worker attempts source deletion only after all copies verify. It honors libtorrent's replace, fail-on-conflict and keep-existing policies. Keeping a conflicting destination requests a recheck and leaves that source intact. Path-only resets do not copy files. Use a dedicated destination and avoid concurrent changes. A failed move may leave partial results at the destination. Check both locations before retrying or deleting anything. Verification reads the destination again and can incur network charges. Local incomplete downloads require space for the active torrent. For direct download with no full local copy use S3 for both locations.
++
++## OAuth
++
++Use separate login and service registrations. Use the public HTTPS URL without a trailing slash, the issuer, token and introspection endpoints, client ID and secret, API scope and comma-separated client allowlist. Outbound targets take a JSON object such as `{"https://movies.example.net":"radarr.api"}`. Set the corresponding API key to `oauth` in the application's existing integration. Allowed machine clients receive API-key-equivalent access. The provider must support client credentials, resource audiences and bearer-authorized token introspection.
++
++Use the browser login fields for interactive authentication. For Sonarr, Radarr and Bazarr follow the page's link instructions for their existing OIDC settings. For Jellyfin provide a platform client map and subject bindings to existing user IDs. For the other five apps use the callback ending in `/oauth/callback` and one allowed subject. Keep a working local recovery login.
++
++Save and restart. Nonempty UI values override the corresponding MEDIA_OAUTH_* environment variables at startup. Clearing a field restores the environment fallback. Blank password fields retain saved secrets unless you explicitly select Clear. Settings are stored in a private 0600 JSON file on disk in plaintext. Restrict backups as well. To recover from invalid settings stop the app, preserve the instance directory, move settings.json aside and restart. Retain the storage index and working files.
+diff --git a/alpine-media/Builder b/alpine-media/Builder
+new file mode 100644
+index 0000000..a1f57be
+--- /dev/null
++++ b/alpine-media/Builder
+@@ -0,0 +1,5 @@
++FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS managed
++RUN apk add --no-cache bash icu-libs icu-data-full
++RUN apk add --no-cache sqlite-libs fontconfig font-dejavu ffmpeg
++ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
++USER 1000:1000
+diff --git a/alpine-media/Containerfile b/alpine-media/Containerfile
+new file mode 100644
+index 0000000..924704e
+--- /dev/null
++++ b/alpine-media/Containerfile
+@@ -0,0 +1,12 @@
++FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine
++RUN apk add --no-cache ca-certificates tzdata icu-libs icu-data-full sqlite-libs fontconfig font-dejavu libstdc++ \
++ && mkdir -p /config /downloads /media && chown 1000:1000 /config /downloads /media
++ENV HOME=/config MEDIA_SETTINGS_DIR=/config/media-native
++ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false
++WORKDIR /app
++COPY app/ ./
++LABEL org.opencontainers.image.source="https://github.com/pennydreadful/bookshelf" \
++      org.opencontainers.image.title="Bookshelf Alpine with native S3 and OAuth"
++USER 1000:1000
++EXPOSE 8787
++ENTRYPOINT ["dotnet", "Readarr.dll", "-nobrowser", "-data=/config"]
+diff --git a/alpine-media/README.md b/alpine-media/README.md
+new file mode 100644
+index 0000000..13e9e72
+--- /dev/null
++++ b/alpine-media/README.md
+@@ -0,0 +1,12 @@
++# Readarr on Alpine
++
++Run the standalone linux/amd64 image as UID and GID 1000. Persist /config and give this user write access to the volume. Use one volume per instance.
++
++```sh
++podman run -d --name readarr --cap-drop=all --security-opt=no-new-privileges \
++  -v readarr-config:/config:U -p 127.0.0.1:8787:8787 ghcr.io/rdehne1607/readarr:media-alpine
++```
++
++Finish setup at http://127.0.0.1:8787/ before exposing the service. Use /media-settings for storage and OAuth. The settings key is under /config/media-native/Readarr/admin.key. See [storage and OAuth](../STORAGE.md) for configuration and limitations. Keep databases local.
++
++To rebuild from the committed checkout, run `bash alpine-media/build.sh` with rootless Podman, Bash, GNU tar, Git, curl, OpenSSL, Node 24, npm and Yarn Classic. The build script uses a temporary Alpine compiler container. The final image starts the application directly.
+diff --git a/alpine-media/build.sh b/alpine-media/build.sh
+new file mode 100644
+index 0000000..d970d32
+--- /dev/null
++++ b/alpine-media/build.sh
+@@ -0,0 +1,54 @@
++#!/bin/bash
++# Run from a clean clone with rootless Podman. Only committed source is built.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++app=Readarr
++tag=${1:-localhost/${app,,}:media-alpine}
++test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
++stage=$(mktemp -d)
++builder=compile-${app,,}-$(openssl rand -hex 6)
++cleanup(){
++    podman rm --force --time 1 "$builder" >/dev/null 2>&1 || true
++    rm -rf -- "$stage"
++}
++trap cleanup EXIT
++mkdir -p "$stage/source" "$stage/image/app"
++git archive HEAD | tar xf - -C "$stage/source"
++cd "$stage/source"
++out=$stage/image/app
++export NG_CLI_ANALYTICS=false NG_BUILD_MAX_WORKERS=3 NODE_OPTIONS=--max-old-space-size=6144
++case $app in
++    Ombi) (cd src/Ombi/ClientApp; yarn install --frozen-lockfile --non-interactive; npm run build);;
++    Bazarr) (cd frontend; npm ci --no-audit --no-fund; npm run build);;
++    Radarr|Sonarr|Readarr|Lidarr)
++        yarn install --frozen-lockfile --ignore-engines --ignore-scripts --non-interactive
++        if [[ $app == Sonarr ]];then npm run build;else ./node_modules/.bin/webpack --config ./frontend/build/webpack.config.js --env production;fi;;
++esac
++podman build -f alpine-media/Builder -t "localhost/$builder" alpine-media
++podman run -d --name "$builder" --user=1000:1000 -e HOME=/tmp -e APP="$app" --cap-drop=all --security-opt=no-new-privileges -w /tmp "localhost/$builder" sleep infinity
++tar --exclude=node_modules --exclude=_output --exclude=./src/Ombi/ClientApp/dist --exclude=./frontend/build -cf - . |
++    podman exec -i "$builder" sh -ec 'mkdir "$APP"; tar xf - -C "$APP"'
++if [[ $app == qBittorrent ]];then
++    curl -fsSL https://codeload.github.com/jpbarrette/curlpp/tar.gz/refs/tags/v0.8.1 -o "$stage/curlpp.tar.gz"
++    curl -fsSL https://codeload.github.com/minio/minio-cpp/tar.gz/refs/tags/v0.4.0 -o "$stage/minio.tar.gz"
++    (cd "$stage";echo '97e3819bdcffc3e4047b6ac57ca14e04af85380bd93afe314bee9dd5c7f46a0a  curlpp.tar.gz
++31cca03d32a3a27955d21764e3719097895f243f3b3add932f3c207758624eda  minio.tar.gz' | sha256sum -c -)
++    for f in "$stage"/*.tar.gz;do podman exec -i "$builder" tar xzf - <"$f";done
++fi
++podman exec -i "$builder" sh <alpine-media/compile.sh
++case $app in
++    qBittorrent)
++        podman exec "$builder" sh -ec 'strip build/qbittorrent-nox;tar cf - -C build qbittorrent-nox -C /tmp/pkg lib' | tar xf - -C "$out";;
++    Bazarr|sabnzbd)
++        podman exec "$builder" tar cf - venv "$app" | tar xf - -C "$out"
++        if [[ $app == Bazarr ]];then cp -a frontend/build "$out/Bazarr/frontend/";fi;;
++    Ombi)
++        podman exec "$builder" tar cf - -C Ombi/src/Ombi/bin/Release/net10.0 . | tar xf - -C "$out"
++        mkdir -p "$out/ClientApp/dist"
++        cp -a src/Ombi/ClientApp/dist/browser "$out/ClientApp/dist/";;
++    *)
++        podman exec "$builder" tar cf - -C "$app/_output/net10.0" . | tar xf - -C "$out"
++        cp -a _output/UI "$out/";;
++esac
++for f in LICENSE* COPYING*;do if [[ -f $f ]];then cp "$f" "$out/";fi;done
++podman build -f alpine-media/Containerfile -t "$tag" "$stage/image"
+diff --git a/alpine-media/compile.sh b/alpine-media/compile.sh
+new file mode 100644
+index 0000000..51e5823
+--- /dev/null
++++ b/alpine-media/compile.sh
+@@ -0,0 +1,25 @@
++#!/bin/sh
++set -eu
++case "$APP" in
++Ombi) project=Ombi/src/Ombi/Ombi.csproj;;
++jellyfin) project=jellyfin/Jellyfin.Server/Jellyfin.Server.csproj;;
++*) project=$APP/src/NzbDrone.Console/$APP.Console.csproj;;
++esac
++export DOTNET_PROCESSOR_COUNT=2
++echo '<configuration><packageSources><clear/><add key="offline" value="https://api.nuget.org/v3/index.json"/></packageSources></configuration>' >/tmp/offline.config
++strict=false
++if [ "$APP" = Readarr ];then strict=true;fi
++set -- -p:RestoreConfigFile=/tmp/offline.config -m:1 -p:BuildInParallel=false "-p:SolutionDir=$PWD/$APP/src/" -p:NCrunch=1 -p:SentryUploadSymbols=false -p:RunAnalyzers=false -p:TreatWarningsAsErrors="$strict" -p:NuGetAudit=false -p:SelfContained=false -p:RuntimeIdentifier= -p:UseAppHost=false -p:RuntimeIdentifiers= -v:q
++dotnet --info | grep -E 'RID:|OS Version'
++config=Release
++if [ "$APP" = Ombi ]; then config=Release; fi
++dotnet build "$project" -c "$config" "$@" --source https://api.nuget.org/v3/index.json
++case "$APP" in
++ *arr) dotnet build "$APP/src/NzbDrone.Mono/$APP.Mono.csproj" -c Release "$@" --source https://api.nuget.org/v3/index.json;;
++esac
++if [ "$APP" = Readarr ]; then
++    # Readarr loads Mono.Posix dynamically outside the console dependency graph.
++    # Stage its bundled musl helper beside the loaded .NET assembly.
++    native=Readarr/_output/net10.0/runtimes/linux-musl-x64
++    cp "$native/native/libMonoPosixHelper.so" "$native/lib/netstandard2.0/"
++fi
+diff --git a/frontend/src/Settings/Metadata/MetadataProvider/MetadataProvider.js b/frontend/src/Settings/Metadata/MetadataProvider/MetadataProvider.js
+index 8ac3cbb..cf0ddf1 100644
+--- a/frontend/src/Settings/Metadata/MetadataProvider/MetadataProvider.js
++++ b/frontend/src/Settings/Metadata/MetadataProvider/MetadataProvider.js
+@@ -6,6 +6,7 @@ import Form from 'Components/Form/Form';
+ import FormGroup from 'Components/Form/FormGroup';
+ import FormInputGroup from 'Components/Form/FormInputGroup';
+ import FormLabel from 'Components/Form/FormLabel';
++import Button from 'Components/Link/Button';
+ import LoadingIndicator from 'Components/Loading/LoadingIndicator';
+ import { inputTypes, kinds } from 'Helpers/Props';
+ import translate from 'Utilities/String/translate';
+@@ -85,6 +86,21 @@ function MetadataProvider(props) {
+       {
+         hasSettings && !isFetching && !error &&
+           <Form>
++            <FieldSet legend={translate('MetadataSource')}>
++              <FormGroup>
++                <FormLabel>{translate('MetadataSource')}</FormLabel>
++                <FormInputGroup
++                  type={inputTypes.TEXT}
++                  name="metadataSource"
++                  helpText={translate('SelfHostedBooksHelp')}
++                  onChange={onInputChange}
++                  {...settings.metadataSource}
++                />
++              </FormGroup>
++              <Button onPress={() => onInputChange({ name: 'metadataSource', value: 'http://rreading-glasses:8788' })}>
++                {translate('UseReadingGlasses')}
++              </Button>
++            </FieldSet>
+             <FieldSet legend={translate('CalibreMetadata')}>
+               <FormGroup>
+                 <FormLabel>
+diff --git a/frontend/src/Settings/Settings.js b/frontend/src/Settings/Settings.js
+index 5bc55d0..8bbea03 100644
+--- a/frontend/src/Settings/Settings.js
++++ b/frontend/src/Settings/Settings.js
+@@ -14,6 +14,11 @@ function Settings() {
+       />
+ 
+       <PageContentBody>
++        <a className={styles.link} href={`${window.Readarr.urlBase}/media-settings`}>
++          Storage and OAuth
++        </a>
++        <div className={styles.summary}>S3 buckets and service credentials</div>
++
+         <Link
+           className={styles.link}
+           to="/settings/mediamanagement"
+diff --git a/frontend/src/login.html b/frontend/src/login.html
+index 7369cf6..f19b5a0 100644
+--- a/frontend/src/login.html
++++ b/frontend/src/login.html
+@@ -261,6 +261,7 @@
+                 >
+               </div>
+               <button type="submit" class="button">Login</button>
++              <a href="__URL_BASE__/oauth/login" _OAUTH_HIDDEN_>Sign in with OpenID Connect</a>
+ 
+               <div id="login-failed" class="login-failed hidden">
+                 Incorrect Username or Password
+diff --git a/src/Directory.Packages.props b/src/Directory.Packages.props
+index ccce910..cebdf1c 100644
+--- a/src/Directory.Packages.props
++++ b/src/Directory.Packages.props
+@@ -1,6 +1,8 @@
+ ﻿<?xml version="1.0" encoding="utf-8"?>
+ <Project>
+   <ItemGroup>
++    <PackageVersion Include="AWSSDK.S3" Version="3.7.511.8" />
++    <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="6.0.36" />
+     <PackageVersion Include="AutoFixture" Version="4.17.0" />
+     <PackageVersion Include="coverlet.collector" Version="3.0.4-preview.27.ge7cb7c3b40" PrivateAssets="all" />
+     <PackageVersion Include="Dapper" Version="2.0.151" />
+diff --git a/src/NzbDrone.Api.Test/Readarr.Api.Test.csproj b/src/NzbDrone.Api.Test/Readarr.Api.Test.csproj
+index 69baa0c..8bcf39f 100644
+--- a/src/NzbDrone.Api.Test/Readarr.Api.Test.csproj
++++ b/src/NzbDrone.Api.Test/Readarr.Api.Test.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <PackageReference Include="NBuilder" />
+diff --git a/src/NzbDrone.Automation.Test/Readarr.Automation.Test.csproj b/src/NzbDrone.Automation.Test/Readarr.Automation.Test.csproj
+index 2a5833e..04479c2 100644
+--- a/src/NzbDrone.Automation.Test/Readarr.Automation.Test.csproj
++++ b/src/NzbDrone.Automation.Test/Readarr.Automation.Test.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <PackageReference Include="Selenium.Support" />
+diff --git a/src/NzbDrone.Common.Test/Readarr.Common.Test.csproj b/src/NzbDrone.Common.Test/Readarr.Common.Test.csproj
+index 1d1b2f0..118927b 100644
+--- a/src/NzbDrone.Common.Test/Readarr.Common.Test.csproj
++++ b/src/NzbDrone.Common.Test/Readarr.Common.Test.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <ProjectReference Include="..\NzbDrone.Host\Readarr.Host.csproj" />
+diff --git a/src/NzbDrone.Common/Disk/DestinationAlreadyExistsException.cs b/src/NzbDrone.Common/Disk/DestinationAlreadyExistsException.cs
+index ffdc36e..862e33d 100644
+--- a/src/NzbDrone.Common/Disk/DestinationAlreadyExistsException.cs
++++ b/src/NzbDrone.Common/Disk/DestinationAlreadyExistsException.cs
+@@ -25,6 +25,7 @@ public DestinationAlreadyExistsException(string message, Exception innerExceptio
+         {
+         }
+ 
++        [System.Obsolete("Formatter-based serialization is obsolete.")]
+         protected DestinationAlreadyExistsException(SerializationInfo info, StreamingContext context)
+             : base(info, context)
+         {
+diff --git a/src/NzbDrone.Common/Disk/DiskProviderBase.cs b/src/NzbDrone.Common/Disk/DiskProviderBase.cs
+index f413e5d..33539ff 100644
+--- a/src/NzbDrone.Common/Disk/DiskProviderBase.cs
++++ b/src/NzbDrone.Common/Disk/DiskProviderBase.cs
+@@ -10,6 +10,8 @@
+ using NzbDrone.Common.Extensions;
+ using NzbDrone.Common.Instrumentation;
+ 
++using MediaStorage;
++
+ namespace NzbDrone.Common.Disk
+ {
+     public abstract class DiskProviderBase : IDiskProvider
+@@ -45,6 +47,11 @@ public static StringComparison PathStringComparison
+ 
+         public DateTime FolderGetCreationTime(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Info(path).Modified;
++            }
++
+             CheckFolderExists(path);
+ 
+             return _fileSystem.DirectoryInfo.FromDirectoryName(path).CreationTimeUtc;
+@@ -52,6 +59,11 @@ public DateTime FolderGetCreationTime(string path)
+ 
+         public DateTime FolderGetLastWrite(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Info(path).Modified;
++            }
++
+             CheckFolderExists(path);
+ 
+             var dirFiles = GetFiles(path, true).ToList();
+@@ -66,6 +78,11 @@ public DateTime FolderGetLastWrite(string path)
+ 
+         public DateTime FileGetLastWrite(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Info(path).Modified;
++            }
++
+             CheckFileExists(path);
+ 
+             return _fileSystem.FileInfo.FromFileName(path).LastWriteTimeUtc;
+@@ -101,18 +118,33 @@ public void EnsureFolder(string path)
+ 
+         public bool FolderExists(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Exists(path, true);
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+             return _fileSystem.Directory.Exists(path);
+         }
+ 
+         public bool FileExists(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Exists(path);
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+             return FileExists(path, PathStringComparison);
+         }
+ 
+         public bool FileExists(string path, StringComparison stringComparison)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Exists(path);
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             switch (stringComparison)
+@@ -133,6 +165,11 @@ public bool FileExists(string path, StringComparison stringComparison)
+ 
+         public bool FolderWritable(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Info(path).Writable;
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             try
+@@ -152,6 +189,11 @@ public bool FolderWritable(string path)
+ 
+         public bool FolderEmpty(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return !MediaStore.Entries(path).Any();
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             return _fileSystem.Directory.EnumerateFileSystemEntries(path).Empty();
+@@ -159,6 +201,11 @@ public bool FolderEmpty(string path)
+ 
+         public IEnumerable<string> GetDirectories(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Entries(path, true);
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             return _fileSystem.Directory.EnumerateDirectories(path);
+@@ -166,6 +213,11 @@ public IEnumerable<string> GetDirectories(string path)
+ 
+         public string[] GetDirectories(string path, SearchOption searchOption)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Entries(path, true, searchOption == SearchOption.AllDirectories).ToArray();
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             return _fileSystem.Directory.GetDirectories(path, "*", searchOption);
+@@ -173,6 +225,11 @@ public string[] GetDirectories(string path, SearchOption searchOption)
+ 
+         public IEnumerable<string> GetFiles(string path, bool recursive)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Entries(path, false, recursive);
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             return _fileSystem.Directory.EnumerateFiles(path, "*", new EnumerationOptions
+@@ -184,6 +241,11 @@ public IEnumerable<string> GetFiles(string path, bool recursive)
+ 
+         public long GetFolderSize(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return GetFiles(path, true).Sum(GetFileSize);
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             return GetFiles(path, true).Sum(e => _fileSystem.FileInfo.FromFileName(e).Length);
+@@ -191,6 +253,11 @@ public long GetFolderSize(string path)
+ 
+         public long GetFileSize(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Info(path).Size;
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             if (!FileExists(path))
+@@ -204,12 +271,24 @@ public long GetFileSize(string path)
+ 
+         public void CreateFolder(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                MediaStore.CreateFolder(path);
++                return;
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+             _fileSystem.Directory.CreateDirectory(path);
+         }
+ 
+         public void DeleteFile(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                MediaStore.Delete(path);
++                return;
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+             Logger.Trace("Deleting file: {0}", path);
+ 
+@@ -220,6 +299,12 @@ public void DeleteFile(string path)
+ 
+         public void CloneFile(string source, string destination, bool overwrite = false)
+         {
++            if (MediaStore.Owns(source) || MediaStore.Owns(destination))
++            {
++                MediaStore.Transfer(source, destination, false, overwrite);
++                return;
++            }
++
+             Ensure.That(source, () => source).IsValidPath(PathValidationType.CurrentOs);
+             Ensure.That(destination, () => destination).IsValidPath(PathValidationType.CurrentOs);
+ 
+@@ -238,6 +323,12 @@ protected virtual void CloneFileInternal(string source, string destination, bool
+ 
+         public void CopyFile(string source, string destination, bool overwrite = false)
+         {
++            if (MediaStore.Owns(source) || MediaStore.Owns(destination))
++            {
++                MediaStore.Transfer(source, destination, false, overwrite);
++                return;
++            }
++
+             Ensure.That(source, () => source).IsValidPath(PathValidationType.CurrentOs);
+             Ensure.That(destination, () => destination).IsValidPath(PathValidationType.CurrentOs);
+ 
+@@ -256,6 +347,12 @@ protected virtual void CopyFileInternal(string source, string destination, bool
+ 
+         public void MoveFile(string source, string destination, bool overwrite = false)
+         {
++            if (MediaStore.Owns(source) || MediaStore.Owns(destination))
++            {
++                MediaStore.Transfer(source, destination, true, overwrite);
++                return;
++            }
++
+             Ensure.That(source, () => source).IsValidPath(PathValidationType.CurrentOs);
+             Ensure.That(destination, () => destination).IsValidPath(PathValidationType.CurrentOs);
+ 
+@@ -275,6 +372,12 @@ public void MoveFile(string source, string destination, bool overwrite = false)
+ 
+         public void MoveFolder(string source, string destination)
+         {
++            if (MediaStore.Owns(source) || MediaStore.Owns(destination))
++            {
++                MediaStore.Transfer(source, destination, true, false);
++                return;
++            }
++
+             Ensure.That(source, () => source).IsValidPath(PathValidationType.CurrentOs);
+             Ensure.That(destination, () => destination).IsValidPath(PathValidationType.CurrentOs);
+ 
+@@ -293,6 +396,11 @@ protected virtual void MoveFileInternal(string source, string destination)
+ 
+         public virtual bool TryRenameFile(string source, string destination)
+         {
++            if (MediaStore.Owns(source) || MediaStore.Owns(destination))
++            {
++                return false;
++            }
++
+             return false;
+         }
+ 
+@@ -300,11 +408,22 @@ public virtual bool TryRenameFile(string source, string destination)
+ 
+         public virtual bool TryCreateRefLink(string source, string destination)
+         {
++            if (MediaStore.Owns(source) || MediaStore.Owns(destination))
++            {
++                return false;
++            }
++
+             return false;
+         }
+ 
+         public void DeleteFolder(string path, bool recursive)
+         {
++            if (MediaStore.Owns(path))
++            {
++                MediaStore.Delete(path, true, recursive);
++                return;
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             var files = GetFiles(path, recursive).ToList();
+@@ -333,6 +452,11 @@ public void DeleteFolder(string path, bool recursive)
+ 
+         public string ReadAllText(string filePath)
+         {
++            if (MediaStore.Owns(filePath))
++            {
++                return MediaStore.ReadText(filePath);
++            }
++
+             Ensure.That(filePath, () => filePath).IsValidPath(PathValidationType.CurrentOs);
+ 
+             return _fileSystem.File.ReadAllText(filePath);
+@@ -340,6 +464,12 @@ public string ReadAllText(string filePath)
+ 
+         public void WriteAllText(string filename, string contents)
+         {
++            if (MediaStore.Owns(filename))
++            {
++                MediaStore.WriteText(filename, contents);
++                return;
++            }
++
+             Ensure.That(filename, () => filename).IsValidPath(PathValidationType.CurrentOs);
+             RemoveReadOnly(filename);
+ 
+@@ -356,6 +486,11 @@ public void WriteAllText(string filename, string contents)
+ 
+         public void FolderSetLastWriteTime(string path, DateTime dateTime)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return;
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             _fileSystem.Directory.SetLastWriteTimeUtc(path, dateTime);
+@@ -363,6 +498,11 @@ public void FolderSetLastWriteTime(string path, DateTime dateTime)
+ 
+         public void FileSetLastWriteTime(string path, DateTime dateTime)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return;
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             _fileSystem.File.SetLastWriteTime(path, dateTime);
+@@ -370,6 +510,11 @@ public void FileSetLastWriteTime(string path, DateTime dateTime)
+ 
+         public bool IsFileLocked(string file)
+         {
++            if (MediaStore.Owns(file))
++            {
++                return false;
++            }
++
+             try
+             {
+                 using (_fileSystem.File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
+@@ -420,6 +565,11 @@ private static void RemoveReadOnly(string path)
+ 
+         public FileAttributes GetFileAttributes(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Info(path).Folder ? FileAttributes.Directory : FileAttributes.Normal;
++            }
++
+             return _fileSystem.File.GetAttributes(path);
+         }
+ 
+@@ -455,8 +605,13 @@ public string GetVolumeLabel(string path)
+             return driveInfo.VolumeLabel;
+         }
+ 
+-        public FileStream OpenReadStream(string path)
++        public Stream OpenReadStream(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Open(path);
++            }
++
+             if (!FileExists(path))
+             {
+                 throw new FileNotFoundException("Unable to find file: " + path, path);
+@@ -465,8 +620,13 @@ public FileStream OpenReadStream(string path)
+             return (FileStream)_fileSystem.FileStream.Create(path, FileMode.Open, FileAccess.Read);
+         }
+ 
+-        public FileStream OpenWriteStream(string path)
++        public Stream OpenWriteStream(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Open(path, FileMode.Create);
++            }
++
+             return (FileStream)_fileSystem.FileStream.Create(path, FileMode.Create);
+         }
+ 
+@@ -514,6 +674,11 @@ protected List<IDriveInfo> GetDriveInfoMounts()
+ 
+         public List<IDirectoryInfo> GetDirectoryInfos(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Entries(path, true, false).Select(GetDirectoryInfo).ToList();
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             var di = _fileSystem.DirectoryInfo.FromDirectoryName(path);
+@@ -523,12 +688,22 @@ public List<IDirectoryInfo> GetDirectoryInfos(string path)
+ 
+         public IDirectoryInfo GetDirectoryInfo(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return ObjectInfo.For<IDirectoryInfo>(path);
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+             return _fileSystem.DirectoryInfo.FromDirectoryName(path);
+         }
+ 
+         public List<IFileInfo> GetFileInfos(string path, bool recursive = false)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return MediaStore.Entries(path, false, recursive).Select(GetFileInfo).ToList();
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             var di = _fileSystem.DirectoryInfo.FromDirectoryName(path);
+@@ -542,12 +717,30 @@ public List<IFileInfo> GetFileInfos(string path, bool recursive = false)
+ 
+         public IFileInfo GetFileInfo(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return ObjectInfo.For<IFileInfo>(path);
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+             return _fileSystem.FileInfo.FromFileName(path);
+         }
+ 
+         public void RemoveEmptySubfolders(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                foreach (var child in GetDirectories(path))
++                {
++                    RemoveEmptySubfolders(child);
++                    if (FolderEmpty(child))
++                    {
++                        DeleteFolder(child, false);
++                    }
++                }
++                return;
++            }
++
+             // Depth first search for empty subdirectories
+             foreach (var subdir in Directory.EnumerateDirectories(path))
+             {
+diff --git a/src/NzbDrone.Common/Disk/FileSystemLookupService.cs b/src/NzbDrone.Common/Disk/FileSystemLookupService.cs
+index 427c423..9919783 100644
+--- a/src/NzbDrone.Common/Disk/FileSystemLookupService.cs
++++ b/src/NzbDrone.Common/Disk/FileSystemLookupService.cs
+@@ -152,8 +152,8 @@ private List<FileSystemModel> GetDirectories(string path)
+                                            .Select(d => new FileSystemModel
+                                            {
+                                                Name = d.Name,
+-                                               Path = GetDirectoryPath(d.FullName.GetActualCasing()),
+-                                               LastModified = d.LastWriteTimeUtc,
++                                               Path = GetDirectoryPath(MediaStorage.MediaStore.Owns(d.FullName) ? d.FullName : d.FullName.GetActualCasing()),
++                                               LastModified = MediaStorage.MediaStore.Owns(d.FullName) ? MediaStorage.MediaStore.Info(d.FullName).Modified : d.LastWriteTimeUtc,
+                                                Type = FileSystemEntityType.Folder
+                                            })
+                                            .ToList();
+@@ -170,8 +170,8 @@ private List<FileSystemModel> GetFiles(string path)
+                                 .Select(d => new FileSystemModel
+                                 {
+                                     Name = d.Name,
+-                                    Path = d.FullName.GetActualCasing(),
+-                                    LastModified = d.LastWriteTimeUtc,
++                                    Path = (MediaStorage.MediaStore.Owns(d.FullName) ? d.FullName : d.FullName.GetActualCasing()),
++                                    LastModified = MediaStorage.MediaStore.Owns(d.FullName) ? MediaStorage.MediaStore.Info(d.FullName).Modified : d.LastWriteTimeUtc,
+                                     Extension = d.Extension,
+                                     Size = d.Length,
+                                     Type = FileSystemEntityType.File
+diff --git a/src/NzbDrone.Common/Disk/IDiskProvider.cs b/src/NzbDrone.Common/Disk/IDiskProvider.cs
+index 842a0c6..d7e7205 100644
+--- a/src/NzbDrone.Common/Disk/IDiskProvider.cs
++++ b/src/NzbDrone.Common/Disk/IDiskProvider.cs
+@@ -47,8 +47,8 @@ public interface IDiskProvider
+         FileAttributes GetFileAttributes(string path);
+         void EmptyFolder(string path);
+         string GetVolumeLabel(string path);
+-        FileStream OpenReadStream(string path);
+-        FileStream OpenWriteStream(string path);
++        Stream OpenReadStream(string path);
++        Stream OpenWriteStream(string path);
+         List<IMount> GetMounts();
+         IMount GetMount(string path);
+         IDirectoryInfo GetDirectoryInfo(string path);
+diff --git a/src/NzbDrone.Common/Disk/MediaStore.cs b/src/NzbDrone.Common/Disk/MediaStore.cs
+new file mode 100644
+index 0000000..17d0a2a
+--- /dev/null
++++ b/src/NzbDrone.Common/Disk/MediaStore.cs
+@@ -0,0 +1,746 @@
++#nullable disable
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Text.Json;
++using System.Text;
++using System.Security.Cryptography;
++using System.Linq;
++using System.Net;
++using Amazon;
++using Amazon.Runtime;
++using Amazon.S3;
++using Amazon.S3.Model;
++
++namespace MediaStorage
++{
++    /// <summary>Application storage backed by the configured S3 prefix.</summary>
++    public static class MediaStore
++    {
++        private static AmazonS3Client Client;
++        private static string Root;
++        private static string Bucket;
++        private static string Prefix;
++        private static bool ReadOnly;
++        private static readonly HashSet<ObjectStream> Writers = new();
++
++        private static AmazonS3Client Connect(Dictionary<string, string> config)
++        {
++            var region = config["Region"];
++            var options = new AmazonS3Config { ForcePathStyle = config.GetValueOrDefault("PathStyle") == "yes" };
++            if (string.IsNullOrEmpty(config.GetValueOrDefault("Endpoint")))
++            {
++                options.RegionEndpoint = RegionEndpoint.GetBySystemName(region);
++            }
++            else
++            {
++                options.ServiceURL = config["Endpoint"];
++                options.AuthenticationRegion = region;
++            }
++
++            var token = config.GetValueOrDefault("Session");
++            AWSCredentials credentials = string.IsNullOrEmpty(token)
++                ? new BasicAWSCredentials(config["Access"], config["Secret"])
++                : new SessionAWSCredentials(config["Access"], config["Secret"], token);
++            return new AmazonS3Client(credentials, options);
++        }
++
++        public static void Test(Dictionary<string, string> config)
++        {
++            using var client = Connect(config);
++            client.ListObjectsV2Async(new ListObjectsV2Request
++            {
++                BucketName = config["Bucket"], Prefix = config["Prefix"] + "/", MaxKeys = 1
++            }).GetAwaiter().GetResult();
++        }
++
++        public static void Configure(Dictionary<string, string> config, string root)
++        {
++            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MEDIA_LIBRARIES")))
++                root = "/libraries";
++            if (Directory.Exists(root) || File.Exists(root))
++            {
++                throw new IOException("Object root already exists on disk.");
++            }
++
++            Client = Connect(config);
++            Bucket = config["Bucket"];
++            Prefix = config["Prefix"] + "/";
++            ReadOnly = config["Mode"] == "primary-ro";
++            Root = root;
++            var file = Environment.GetEnvironmentVariable("MEDIA_LIBRARIES");
++            if (string.IsNullOrEmpty(file)) return;
++            var map = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string>>>(File.ReadAllText(file));
++            if (Prefix != "refs/" || map == null || map.Count == 0) throw new IOException("Invalid library configuration.");
++            foreach (var entry in map)
++            {
++                var settings = entry.Value;
++                if (!Safe(entry.Key) || settings["Prefix"] != "refs" || settings["Mode"] != config["Mode"])
++                    throw new IOException("Inconsistent library settings.");
++                Test(settings);
++                Libraries.Add(entry.Key, (Connect(settings), settings["Bucket"]));
++            }
++        }
++
++        public static void Flush()
++        {
++            ObjectStream[] streams;
++            lock (Writers)
++            {
++                streams = Writers.ToArray();
++            }
++
++            foreach (var stream in streams)
++            {
++                stream.Flush();
++            }
++        }
++
++        public static bool Owns(string path) => Root != null && path != null &&
++            (path == Root || path.StartsWith(Root + "/", StringComparison.Ordinal));
++
++        private static bool Safe(string part) => part.Length > 0 && part != "." && part != ".." &&
++            part != ".media-pending" && part.IndexOfAny(new[] { '\0', '\\', '\r', '\n' }) == -1;
++
++        private static string Key(string path)
++        {
++            if (!Owns(path))
++            {
++                throw new IOException("Invalid storage path.");
++            }
++
++            var name = path.Substring(Root.Length).Trim('/');
++            if (name.Length > 0 && !name.Split('/').All(Safe))
++            {
++                throw new IOException("Invalid object key.");
++            }
++
++            return Prefix + name;
++        }
++
++        private static void RequireWrite()
++        {
++            if (ReadOnly)
++            {
++                throw new UnauthorizedAccessException("Read-only S3 prefix.");
++            }
++        }
++
++        public static string Redact(string arguments) =>
++            arguments.Contains("X-Amz-Signature=", StringComparison.OrdinalIgnoreCase) ? "[signed object input]" : arguments;
++
++        // A reference is exactly 64 lower-case hex bytes. It can never name another
++        // bucket, a pending part or a path supplied by a downloader.
++        private static readonly Dictionary<string, (AmazonS3Client Api, string Name)> Libraries = new();
++        private static bool Linked => Libraries.Count != 0;
++        private static string Library(string key) => key.Split('/')[1];
++        private static (AmazonS3Client Api, string Name) Store(string key) =>
++            Linked ? Libraries[Library(key)] : (Client, Bucket);
++
++        private static string Resolve(string key, out string revision)
++        {
++            revision = null;
++            if (!Linked) return key;
++            var store = Store(key);
++            try
++            {
++                using var result = store.Api.GetObjectAsync(new GetObjectRequest
++                {
++                    BucketName = store.Name, Key = key, ByteRange = new ByteRange(0, 64)
++                }).GetAwaiter().GetResult();
++                using var data = new MemoryStream();
++                result.ResponseStream.CopyTo(data);
++                var id = Encoding.ASCII.GetString(data.ToArray());
++                if (id.Length != 64 || id.Any(c => !"0123456789abcdef".Contains(c)))
++                    throw new IOException("Malformed library reference.");
++                revision = result.ETag;
++                return "objects/" + Library(key) + "/" + id;
++            }
++            catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
++            {
++                return null;
++            }
++        }
++
++        private static string Link(string key, string payload, string revision)
++        {
++            RequireWrite();
++            if (Library(key) != Library(payload)) throw new IOException("Cross-library transfer.");
++            var store = Store(key);
++            return store.Api.PutObjectAsync(new PutObjectRequest
++            {
++                BucketName = store.Name, Key = key, ContentBody = payload.Split('/')[2],
++                IfMatch = revision, IfNoneMatch = revision == null ? "*" : null
++            }).GetAwaiter().GetResult().ETag;
++        }
++
++        public static string Input(string path)
++        {
++            if (!Owns(path)) return path;
++            var key = Resolve(Key(path), out _) ?? throw new FileNotFoundException(path);
++            var store = Store(key);
++            return store.Api.GetPreSignedURL(new GetPreSignedUrlRequest
++                { BucketName = store.Name, Key = key, Expires = DateTime.UtcNow.AddHours(6) });
++        }
++
++        private static GetObjectMetadataResponse Head(string key)
++        {
++            try
++            {
++                return Store(key).Api.GetObjectMetadataAsync(Store(key).Name, key).GetAwaiter().GetResult();
++            }
++            catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
++            {
++                return null;
++            }
++        }
++
++        private static IEnumerable<ListObjectsV2Response> Pages(string prefix, bool recursive, int limit = 1000)
++        {
++            var request = new ListObjectsV2Request
++            {
++                BucketName = Store(prefix).Name, Prefix = prefix, MaxKeys = limit, Delimiter = recursive ? null : "/"
++            };
++            do
++            {
++                var page = Store(prefix).Api.ListObjectsV2Async(request).GetAwaiter().GetResult();
++                yield return page;
++                request.ContinuationToken = page.NextContinuationToken;
++            }
++            while (!string.IsNullOrEmpty(request.ContinuationToken));
++        }
++
++        public static (bool Folder, long Size, DateTime Modified, bool Writable) Info(string path)
++        {
++            var key = Key(path);
++            if (key == Prefix)
++            {
++                return (true, 0, DateTime.UnixEpoch, !ReadOnly);
++            }
++
++            if (Linked && key.Count(c => c == '/') == 1 && Libraries.ContainsKey(Library(key)))
++                return (true, 0, DateTime.UnixEpoch, !ReadOnly);
++            var resolved = Resolve(key, out _);
++            var obj = resolved == null ? null : Head(resolved);
++            if (Linked && resolved != null && obj == null) throw new IOException("Dangling library reference.");
++            if (obj != null)
++            {
++                return (false, obj.ContentLength, obj.LastModified.ToUniversalTime(), !ReadOnly);
++            }
++
++            var child = Pages(key + "/", true, 1).First().S3Objects.FirstOrDefault();
++            if (child == null)
++            {
++                throw new FileNotFoundException("Object missing.", path);
++            }
++
++            return (true, 0, child.LastModified.ToUniversalTime(), !ReadOnly);
++        }
++
++        public static bool Exists(string path, bool folder = false)
++        {
++            if (!Owns(path))
++            {
++                return folder ? Directory.Exists(path) : File.Exists(path);
++            }
++
++            try
++            {
++                return Info(path).Folder == folder;
++            }
++            catch (FileNotFoundException)
++            {
++                return false;
++            }
++        }
++
++        public static IEnumerable<string> Entries(string path, bool? folders = null, bool recursive = false)
++        {
++            var prefix = Key(path).TrimEnd('/') + "/";
++            if (Linked && prefix == Prefix)
++            {
++                foreach (var id in Libraries.Keys)
++                {
++                    var library = Path.Combine(path, id);
++                    if (folders != false) yield return library;
++                    if (recursive)
++                        foreach (var item in Entries(library, folders, true)) yield return item;
++                }
++                yield break;
++            }
++            foreach (var page in Pages(prefix, false))
++            {
++                if (folders != true)
++                {
++                    foreach (var obj in page.S3Objects)
++                    {
++                        var name = obj.Key.Substring(prefix.Length);
++                        if (Safe(name))
++                        {
++                            yield return Path.Combine(path, name);
++                        }
++                    }
++                }
++
++                foreach (var sub in page.CommonPrefixes)
++                {
++                    var name = sub.Substring(prefix.Length).TrimEnd('/');
++                    if (!Safe(name))
++                    {
++                        continue;
++                    }
++
++                    var child = Path.Combine(path, name);
++                    if (folders != false)
++                    {
++                        yield return child;
++                    }
++
++                    if (recursive)
++                    {
++                        foreach (var item in Entries(child, folders, true))
++                        {
++                            yield return item;
++                        }
++                    }
++                }
++            }
++        }
++
++        public static void CreateFolder(string path)
++        {
++            if (!Owns(path))
++            {
++                Directory.CreateDirectory(path);
++                return;
++            }
++
++            if (!Exists(path, true))
++            {
++                RequireWrite();
++                if (Exists(path))
++                {
++                    throw new IOException("Object exists at folder path.");
++                }
++
++                Store(Key(path)).Api.PutObjectAsync(new PutObjectRequest { BucketName = Store(Key(path)).Name, Key = Key(path) + "/", ContentBody = string.Empty }).GetAwaiter().GetResult();
++            }
++        }
++
++        public static void Delete(string path, bool folder = false, bool recursive = false)
++        {
++            if (!Owns(path))
++            {
++                if (folder) Directory.Delete(path, recursive);
++                else File.Delete(path);
++                return;
++            }
++
++            RequireWrite();
++            var key = Key(path);
++            if (key == Prefix)
++            {
++                throw new IOException("Cannot delete the root.");
++            }
++
++            if (folder)
++            {
++                foreach (var item in Entries(path).ToArray())
++                {
++                    if (!recursive) throw new IOException("Folder is not empty.");
++                    Delete(item, Info(item).Folder, true);
++                }
++
++                key += "/";
++            }
++
++            Store(key).Api.DeleteObjectAsync(Store(key).Name, key).GetAwaiter().GetResult();
++        }
++
++        public static void Transfer(string source, string destination, bool move, bool overwrite)
++        {
++            if (source == destination) throw new IOException("Identical paths.");
++            if (Owns(source) && move) RequireWrite();
++            if (Linked && Owns(source) && Owns(destination))
++            {
++                var from = Key(source);
++                var to = Key(destination);
++                if (Library(from) != Library(to)) throw new IOException("Cross-library transfer.");
++                var payload = Resolve(from, out var expected);
++                if (payload != null)
++                {
++                    if (Head(payload) == null) throw new IOException("Dangling library reference.");
++                    var existing = Resolve(to, out var target);
++                    if (existing != null && !overwrite) throw new IOException("Target exists.");
++                    Link(to, payload, target);
++                    // Importing a live torrent must leave its original reference intact.
++                    if (move && !from.StartsWith("refs/" + Library(from) + "/downloads/qbittorrent/", StringComparison.Ordinal))
++                    {
++                        Resolve(from, out var current);
++                        if (current != expected) throw new IOException("Source changed during rename.");
++                        Delete(source);
++                    }
++                    return;
++                }
++            }
++            if (Exists(source, true))
++            {
++                if (Path.GetFullPath(destination).StartsWith(Path.GetFullPath(source).TrimEnd('/') + "/", StringComparison.Ordinal))
++                    throw new IOException("Cannot move a folder into itself.");
++                if (!overwrite && Exists(destination, true)) throw new IOException("Target exists.");
++                CreateFolder(destination);
++                foreach (var child in (Owns(source) ? Entries(source) : Directory.EnumerateFileSystemEntries(source)).ToArray())
++                {
++                    Transfer(child, Path.Combine(destination, Path.GetFileName(child)), false, overwrite);
++                }
++
++                if (move) Delete(source, true, true);
++                return;
++            }
++
++            using (var input = Open(source))
++            using (var output = Open(destination, overwrite ? FileMode.Create : FileMode.CreateNew))
++            {
++                try
++                {
++                    input.CopyTo(output, 1024 * 1024);
++                    if (input.Length != output.Length) throw new IOException("Incomplete transfer.");
++                    output.Flush();
++                }
++                catch
++                {
++                    if (output is ObjectStream remote) remote.Cancel();
++                    throw;
++                }
++            }
++
++            if (move) Delete(source);
++        }
++
++        public static Stream Open(string path, FileMode mode = FileMode.Open)
++        {
++            if (Owns(path)) return new ObjectStream(path, mode);
++            return new FileStream(path, mode, mode == FileMode.Open ? FileAccess.Read : FileAccess.Write, FileShare.ReadWrite);
++        }
++
++        public static string ReadText(string path)
++        {
++            using var reader = new StreamReader(Open(path));
++            return reader.ReadToEnd();
++        }
++
++        public static void WriteText(string path, string text)
++        {
++            using var writer = new StreamWriter(Open(path, FileMode.Create));
++            writer.Write(text);
++        }
++
++        private sealed class ObjectStream : Stream
++        {
++            private const int Block = 16 * 1024 * 1024;
++            private string _key;
++            private readonly string _reference;
++            private string _revision;
++            private readonly AmazonS3Client _api;
++            private readonly string _bucket;
++            private readonly bool _write;
++            private readonly Dictionary<long, (string Key, int Size)> _pending = new();
++            private long _position;
++            private long _length;
++            private long _original;
++            private string _etag;
++            private byte[] _cache;
++            private long _start = -1;
++            private bool _dirty;
++            private bool _changed;
++            private bool _closed;
++
++            public ObjectStream(string path, FileMode mode)
++            {
++                _reference = Key(path);
++                if (_reference == Prefix) throw new IOException("Expected a file.");
++                (_api, _bucket) = Store(_reference);
++                _key = Resolve(_reference, out _revision);
++                _write = mode != FileMode.Open;
++                if (_write) RequireWrite();
++                if (_key == Prefix) throw new IOException("Expected a file.");
++                var meta = _key == null ? null : Head(_key);
++                if (!_write && meta == null) throw new FileNotFoundException(path);
++                if (mode == FileMode.CreateNew && meta != null) throw new IOException("Target exists.");
++                _etag = meta?.ETag;
++                _changed = meta == null || mode == FileMode.Create;
++                _length = _original = _changed ? 0 : meta.ContentLength;
++                if (mode == FileMode.Append) _position = _length;
++                if (_write)
++                {
++                    lock (Writers) Writers.Add(this);
++                }
++            }
++
++            public override bool CanRead => !_closed;
++            public override bool CanWrite => _write && !_closed;
++            public override bool CanSeek => !_closed;
++            public override long Length => _length;
++            public override long Position
++            {
++                get => _position;
++                set => Seek(value, SeekOrigin.Begin);
++            }
++
++            public override long Seek(long offset, SeekOrigin origin)
++            {
++                var next = checked(offset + (origin switch
++                {
++                    SeekOrigin.Begin => 0L,
++                    SeekOrigin.Current => _position,
++                    SeekOrigin.End => _length,
++                    _ => throw new ArgumentException(nameof(origin))
++                }));
++                return _position = next >= 0 ? next : throw new IOException("Negative position.");
++            }
++
++            private void Spill()
++            {
++                if (!_dirty) return;
++                var size = (int)Math.Min(Block, _length - _start);
++                var key = (Linked ? "pending/" + Library(_reference) + "/" : Prefix + ".media-pending/") + Guid.NewGuid().ToString("N");
++                using var body = new MemoryStream(_cache, 0, size, false);
++                _api.PutObjectAsync(new PutObjectRequest { BucketName = _bucket, Key = key, InputStream = body }).GetAwaiter().GetResult();
++                if (_pending.Remove(_start, out var old)) Discard(old.Key);
++                _pending[_start] = (key, size);
++                _dirty = false;
++            }
++
++            private int Load()
++            {
++                var width = _write ? Block : 1024 * 1024;
++                var start = _position / width * width;
++                if (_start != start)
++                {
++                    Spill();
++                    _start = -1;
++                    _cache ??= new byte[width];
++                    Array.Clear(_cache, 0, width);
++                    var staged = _pending.TryGetValue(start, out var part);
++                    var size = staged ? part.Size : Math.Min(width, _original - start);
++                    if (size > 0)
++                    {
++                        var offset = staged ? 0 : start;
++                        using var response = _api.GetObjectAsync(new GetObjectRequest
++                        {
++                            BucketName = _bucket, Key = staged ? part.Key : _key,
++                            ByteRange = new ByteRange(offset, offset + size - 1), EtagToMatch = staged ? null : _etag
++                        }).GetAwaiter().GetResult();
++                        var done = 0;
++                        while (done < size)
++                        {
++                            var n = response.ResponseStream.Read(_cache, done, (int)size - done);
++                            if (n == 0) throw new EndOfStreamException();
++                            done += n;
++                        }
++                    }
++
++                    _start = start;
++                }
++
++                return (int)(_position - start);
++            }
++
++            public override int Read(byte[] buffer, int offset, int count)
++            {
++                ValidateBufferArguments(buffer, offset, count);
++                if (_closed) throw new ObjectDisposedException(nameof(ObjectStream));
++                if (_position >= _length || count == 0) return 0;
++                var index = Load();
++                var size = (int)Math.Min(_length - _position, Math.Min(count, _cache.Length - index));
++                Buffer.BlockCopy(_cache, index, buffer, offset, size);
++                _position += size;
++                return size;
++            }
++
++            public override void Write(byte[] buffer, int offset, int count)
++            {
++                ValidateBufferArguments(buffer, offset, count);
++                lock (this)
++                {
++                    if (!CanWrite) throw new NotSupportedException();
++                    while (count > 0)
++                    {
++                        var index = Load();
++                        var size = Math.Min(count, Block - index);
++                        Buffer.BlockCopy(buffer, offset, _cache, index, size);
++                        _position = checked(_position + size);
++                        _length = Math.Max(_length, _position);
++                        offset += size;
++                        count -= size;
++                        _dirty = _changed = true;
++                    }
++                }
++            }
++
++            public override void SetLength(long value)
++            {
++                if (!CanWrite || value < 0) throw new IOException("Invalid resize.");
++                if (value < _length)
++                {
++                    _original = Math.Min(_original, value);
++                    foreach (var start in _pending.Keys.ToArray())
++                    {
++                        var part = _pending[start];
++                        if (start >= value)
++                        {
++                            _pending.Remove(start);
++                            Discard(part.Key);
++                        }
++                        else if (start + part.Size > value)
++                        {
++                            _pending[start] = (part.Key, (int)(value - start));
++                        }
++                    }
++
++                    if (_start >= value)
++                    {
++                        _start = -1;
++                        _dirty = false;
++                    }
++                    else if (_start >= 0 && _start + Block > value)
++                    {
++                        Array.Clear(_cache, (int)(value - _start), Block - (int)(value - _start));
++                    }
++                }
++
++                _length = value;
++                _changed = true;
++            }
++
++            private static void Discard(string key)
++            {
++                try { Store(key).Api.DeleteObjectAsync(Store(key).Name, key).GetAwaiter().GetResult(); }
++                catch (AmazonS3Exception) { Console.Error.WriteLine("S3 staging cleanup failed."); }
++            }
++
++            internal void Cancel()
++            {
++                foreach (var part in _pending.Values) Discard(part.Key);
++                _pending.Clear();
++                _dirty = _changed = false;
++            }
++
++            private string Multipart(string output)
++            {
++                var stride = ((_length - 1) / (10000L * Block) + 1) * Block;
++                if (stride > 5L << 30) throw new IOException("Object exceeds multipart capacity.");
++                Spill();
++                var id = _api.InitiateMultipartUploadAsync(new InitiateMultipartUploadRequest { BucketName = _bucket, Key = output }).GetAwaiter().GetResult().UploadId;
++                var parts = new List<PartETag>();
++                try
++                {
++                    for (long pos = 0; pos < _length; pos += stride)
++                    {
++                        var size = Math.Min(stride, _length - pos);
++                        var number = parts.Count + 1;
++                        var staged = _pending.TryGetValue(pos, out var part);
++                        if (stride == Block && (staged ? part.Size == size : pos + size <= _original))
++                        {
++                            var first = staged ? 0 : pos;
++                            var copy = _api.CopyPartAsync(new CopyPartRequest
++                            {
++                                SourceBucket = _bucket, SourceKey = staged ? part.Key : _key, DestinationBucket = _bucket,
++                                DestinationKey = output, FirstByte = first, LastByte = first + size - 1, PartNumber = number,
++                                UploadId = id, ETagToMatch = staged ? null : new List<string> { _etag }
++                            }).GetAwaiter().GetResult();
++                            parts.Add(new PartETag(number, copy.ETag));
++                            continue;
++                        }
++
++                        // Assemble only one mixed part at a time, even past 10,000 cache blocks.
++                        using var body = new FileStream(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
++                            FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.DeleteOnClose);
++                        _position = pos;
++                        while (_position < pos + size)
++                        {
++                            var start = Load();
++                            var n = (int)Math.Min(Block - start, pos + size - _position);
++                            body.Write(_cache, start, n);
++                            _position += n;
++                        }
++
++                        body.Position = 0;
++                        var upload = _api.UploadPartAsync(new UploadPartRequest
++                        {
++                            BucketName = _bucket, Key = output, UploadId = id, PartNumber = number,
++                            InputStream = body, PartSize = size
++                        }).GetAwaiter().GetResult();
++                        parts.Add(new PartETag(number, upload.ETag));
++                    }
++
++                    return _api.CompleteMultipartUploadAsync(new CompleteMultipartUploadRequest
++                    {
++                        BucketName = _bucket, Key = output, UploadId = id, PartETags = parts,
++                        IfMatch = Linked ? null : _etag, IfNoneMatch = Linked || _etag == null ? "*" : null
++                    }).GetAwaiter().GetResult().ETag;
++                }
++                catch
++                {
++                    _api.AbortMultipartUploadAsync(new AbortMultipartUploadRequest { BucketName = _bucket, Key = output, UploadId = id }).GetAwaiter().GetResult();
++                    throw;
++                }
++            }
++
++            public override void Flush()
++            {
++                lock (this)
++                {
++                    if (!_changed || _closed) return;
++                    var saved = _position;
++                    try
++                    {
++                        var output = Linked ? "objects/" + Library(_reference) + "/" +
++                            Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant() : _key;
++                        string etag;
++                        if (_length > Block)
++                        {
++                            etag = Multipart(output);
++                        }
++                        else
++                        {
++                            _position = 0;
++                            Load();
++                            using var data = new MemoryStream(_cache, 0, (int)_length, false);
++                            etag = _api.PutObjectAsync(new PutObjectRequest
++                            {
++                                BucketName = _bucket, Key = output, InputStream = data,
++                                IfMatch = Linked ? null : _etag, IfNoneMatch = Linked || _etag == null ? "*" : null
++                            }).GetAwaiter().GetResult().ETag;
++                        }
++
++                        if (Linked) _revision = Link(_reference, output, _revision);
++                        _key = output;
++                        _etag = etag;
++                        _original = _length;
++                        Cancel();
++                    }
++                    finally
++                    {
++                        _position = saved;
++                    }
++                }
++            }
++
++            protected override void Dispose(bool disposing)
++            {
++                if (!_closed && disposing)
++                {
++                    try { Flush(); }
++                    finally
++                    {
++                        _closed = true;
++                        lock (Writers) Writers.Remove(this);
++                    }
++                }
++
++                base.Dispose(disposing);
++            }
++        }
++    }
++}
+diff --git a/src/NzbDrone.Common/Disk/ObjectInfo.cs b/src/NzbDrone.Common/Disk/ObjectInfo.cs
+new file mode 100644
+index 0000000..736205c
+--- /dev/null
++++ b/src/NzbDrone.Common/Disk/ObjectInfo.cs
+@@ -0,0 +1,42 @@
++using System;
++using System.IO;
++using System.IO.Abstractions;
++using System.Reflection;
++using MediaStorage;
++
++namespace NzbDrone.Common.Disk
++{
++    // System.IO.Abstractions exposes different metadata interfaces by version.
++    public class ObjectInfo : DispatchProxy
++    {
++        private string _path;
++
++        internal static T For<T>(string path)
++            where T : class
++        {
++            var info = Create<T, ObjectInfo>();
++            ((ObjectInfo)(object)info)._path = path;
++            return info;
++        }
++
++        protected override object Invoke(MethodInfo method, object[] args)
++        {
++            return method.Name switch
++            {
++                "get_FullName" or "ToString" => _path,
++                "get_Name" => Path.GetFileName(_path),
++                "get_Extension" => Path.GetExtension(_path),
++                "get_DirectoryName" => Path.GetDirectoryName(_path),
++                "get_Directory" or "get_Parent" => For<IDirectoryInfo>(Path.GetDirectoryName(_path)),
++                "get_Exists" => MediaStore.Exists(_path, this is IDirectoryInfo),
++                "get_Length" => MediaStore.Info(_path).Size,
++                "get_IsReadOnly" => !MediaStore.Info(_path).Writable,
++                "get_Attributes" => MediaStore.Info(_path).Folder ? FileAttributes.Directory : FileAttributes.Normal,
++                "get_CreationTimeUtc" or "get_LastWriteTimeUtc" or "get_LastAccessTimeUtc" => MediaStore.Info(_path).Modified,
++                "get_CreationTime" or "get_LastWriteTime" or "get_LastAccessTime" => MediaStore.Info(_path).Modified.ToLocalTime(),
++                "Refresh" or "get_LinkTarget" => null,
++                _ => throw new NotSupportedException(method.Name)
++            };
++        }
++    }
++}
+diff --git a/src/NzbDrone.Common/Http/Dispatchers/ManagedHttpDispatcher.cs b/src/NzbDrone.Common/Http/Dispatchers/ManagedHttpDispatcher.cs
+index 3414dfc..316c2a7 100644
+--- a/src/NzbDrone.Common/Http/Dispatchers/ManagedHttpDispatcher.cs
++++ b/src/NzbDrone.Common/Http/Dispatchers/ManagedHttpDispatcher.cs
+@@ -113,6 +113,11 @@ public async Task<HttpResponse> GetResponseAsync(HttpRequest request, CookieCont
+ 
+             try
+             {
++                if (await MediaOAuth.ServiceOAuth.ApplyAsync(requestMessage, cts.Token))
++                {
++                    httpClient = MediaOAuth.ServiceOAuth.ResourceClient;
++                }
++
+                 using var responseMessage = await httpClient.SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                 {
+                     byte[] data = null;
+diff --git a/src/NzbDrone.Common/Http/HttpClient.cs b/src/NzbDrone.Common/Http/HttpClient.cs
+index 1e8dc3d..d7fbad5 100644
+--- a/src/NzbDrone.Common/Http/HttpClient.cs
++++ b/src/NzbDrone.Common/Http/HttpClient.cs
+@@ -59,7 +59,6 @@ public HttpClient(IEnumerable<IHttpRequestInterceptor> requestInterceptors,
+             _httpDispatcher = httpDispatcher;
+             _logger = logger;
+ 
+-            ServicePointManager.DefaultConnectionLimit = 12;
+             _cookieContainerCache = cacheManager.GetCache<CookieContainer>(typeof(HttpClient));
+         }
+ 
+diff --git a/src/NzbDrone.Common/Readarr.Common.csproj b/src/NzbDrone.Common/Readarr.Common.csproj
+index 6f796e3..027ed69 100644
+--- a/src/NzbDrone.Common/Readarr.Common.csproj
++++ b/src/NzbDrone.Common/Readarr.Common.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+     <NeutralLanguage>en</NeutralLanguage>
+     <DefineConstants Condition="'$(RuntimeIdentifier)' == 'linux-musl-x64' or '$(RuntimeIdentifier)' == 'linux-musl-arm64'">ISMUSL</DefineConstants>
+   </PropertyGroup>
+@@ -14,13 +14,10 @@
+     <PackageReference Include="NLog" />
+     <PackageReference Include="SharpZipLib" />
+     <PackageReference Include="System.IO.Abstractions" />
+-    <PackageReference Include="System.Text.Json" />
+     <PackageReference Include="System.ValueTuple" />
+     <PackageReference Include="System.Data.SQLite.Core.Servarr" />
+-    <PackageReference Include="System.Runtime.Loader" />
+     <PackageReference Include="System.Configuration.ConfigurationManager" />
+     <PackageReference Include="System.ServiceProcess.ServiceController" />
+-    <PackageReference Include="Microsoft.Win32.Registry" />
+   </ItemGroup>
+   <ItemGroup>
+     <Compile Update="EnsureThat\Resources\ExceptionMessages.Designer.cs">
+@@ -33,4 +30,7 @@
+       <LastGenOutput>ExceptionMessages.Designer.cs</LastGenOutput>
+     </EmbeddedResource>
+   </ItemGroup>
++  <ItemGroup>
++    <PackageReference Include="AWSSDK.S3" />
++  </ItemGroup>
+ </Project>
+diff --git a/src/NzbDrone.Common/ServiceOAuth.cs b/src/NzbDrone.Common/ServiceOAuth.cs
+new file mode 100644
+index 0000000..c4e6df5
+--- /dev/null
++++ b/src/NzbDrone.Common/ServiceOAuth.cs
+@@ -0,0 +1,167 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Net;
++using System.Net.Http;
++using System.Net.Http.Headers;
++using System.Text;
++using System.Text.Json;
++using System.Threading;
++using System.Threading.Tasks;
++
++namespace MediaOAuth
++{
++    public static class ServiceOAuth
++    {
++        private static readonly HttpClient Client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, CheckCertificateRevocationList = true }) { Timeout = TimeSpan.FromSeconds(10) };
++        private static readonly SemaphoreSlim Gate = new SemaphoreSlim(1);
++        private static readonly Dictionary<string, (string Token, DateTimeOffset Until)> Tokens = new Dictionary<string, (string, DateTimeOffset)>();
++
++        private static string Setting(string name) => Environment.GetEnvironmentVariable("MEDIA_OAUTH_" + name) ?? string.Empty;
++
++        private static string Required(string name)
++        {
++            var value = Setting(name);
++            return !string.IsNullOrWhiteSpace(value) ? value : throw new InvalidOperationException("Missing MEDIA_OAUTH_" + name);
++        }
++
++        private static Uri Endpoint(string name)
++        {
++            var uri = new Uri(Required(name), UriKind.Absolute);
++            if (uri.Scheme != "https" || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
++            {
++                throw new InvalidOperationException("OAuth requires HTTPS");
++            }
++
++            return uri;
++        }
++
++        private static async Task<JsonElement> PostAsync(Uri url, AuthenticationHeaderValue auth, Dictionary<string, string> data, CancellationToken cancellation)
++        {
++            using var message = new HttpRequestMessage(HttpMethod.Post, url);
++            message.Headers.Authorization = auth;
++            message.Content = new FormUrlEncodedContent(data);
++            using var response = await Client.SendAsync(message, cancellation).ConfigureAwait(false);
++            var body = await response.EnsureSuccessStatusCode().Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
++            return JsonSerializer.Deserialize<JsonElement>(body);
++        }
++
++        private static async Task<AuthenticationHeaderValue> BearerAsync(string resource, string scope, CancellationToken cancellation)
++        {
++            var key = resource + "\n" + scope;
++            await Gate.WaitAsync(cancellation).ConfigureAwait(false);
++            try
++            {
++                var now = DateTimeOffset.UtcNow;
++                if (Tokens.TryGetValue(key, out var cached) && cached.Until > now)
++                {
++                    return new AuthenticationHeaderValue("Bearer", cached.Token);
++                }
++
++                var credentials = WebUtility.UrlEncode(Required("CLIENT_ID")) + ":" + WebUtility.UrlEncode(Required("CLIENT_SECRET"));
++                var basic = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(credentials)));
++                var form = new Dictionary<string, string> { ["grant_type"] = "client_credentials", ["scope"] = scope };
++                if (resource.Length > 0)
++                {
++                    form["resource"] = resource;
++                }
++
++                var result = await PostAsync(Endpoint("TOKEN_URL"), basic, form, cancellation).ConfigureAwait(false);
++                var token = result.GetProperty("access_token").GetString();
++                if (string.IsNullOrWhiteSpace(token) || !string.Equals(result.GetProperty("token_type").GetString(), "Bearer", StringComparison.OrdinalIgnoreCase))
++                {
++                    throw new InvalidOperationException("Invalid OAuth token response");
++                }
++
++                if (result.TryGetProperty("expires_in", out var lifetime) && lifetime.TryGetInt32(out var seconds) && seconds > 30)
++                {
++                    Tokens[key] = (token, now.AddSeconds(Math.Min(seconds, 3600) - 30));
++                }
++
++                return new AuthenticationHeaderValue("Bearer", token);
++            }
++            finally
++            {
++                Gate.Release();
++            }
++        }
++
++        public static async Task<bool> AcceptAsync(string header, CancellationToken cancellation)
++        {
++            if (Setting("ALLOWED_CLIENTS").Length == 0 || !AuthenticationHeaderValue.TryParse(header, out var auth) ||
++                !string.Equals(auth.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(auth.Parameter))
++            {
++                return false;
++            }
++
++            try
++            {
++                var credential = await BearerAsync(string.Empty, "introspection", cancellation).ConfigureAwait(false);
++                var form = new Dictionary<string, string> { ["token"] = auth.Parameter, ["token_type_hint"] = "access_token" };
++                var data = await PostAsync(Endpoint("INTROSPECTION_URL"), credential, form, cancellation).ConfigureAwait(false);
++                var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
++                var audience = data.GetProperty("aud");
++                var resource = Required("RESOURCE");
++                var id = data.GetProperty("client_id").GetString();
++                return data.GetProperty("active").ValueKind == JsonValueKind.True &&
++                    !string.IsNullOrWhiteSpace(id) && Required("ALLOWED_CLIENTS").Split(',').Contains(id) &&
++                    data.GetProperty("iss").GetString() == Required("ISSUER") &&
++                    data.GetProperty("exp").GetInt64() > now &&
++                    (!data.TryGetProperty("nbf", out var nbf) || nbf.GetInt64() <= now) &&
++                    (!data.TryGetProperty("token_type", out var type) || string.Equals(type.GetString(), "Bearer", StringComparison.OrdinalIgnoreCase)) &&
++                    (!data.TryGetProperty("grant_type", out var grant) || grant.GetString() == "client_credentials") &&
++                    (audience.ValueKind == JsonValueKind.Array ? audience.EnumerateArray().Any(a => a.GetString() == resource) : audience.GetString() == resource) &&
++                    (data.GetProperty("scope").GetString() ?? string.Empty).Split(' ').Contains(Required("SCOPE"));
++            }
++            catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException || ex is JsonException ||
++                ex is InvalidOperationException || ex is KeyNotFoundException || ex is FormatException || ex is ArgumentException)
++            {
++                return false;
++            }
++        }
++
++        // Some legacy integrations allow invalid certificates. Bearer requests must
++        // always use platform trust, with automatic redirects and cookies disabled.
++        public static HttpClient ResourceClient { get; } = new HttpClient(new SocketsHttpHandler
++        {
++            AllowAutoRedirect = false,
++            AutomaticDecompression = DecompressionMethods.All,
++            UseCookies = false,
++            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
++        });
++
++        public static async Task<bool> ApplyAsync(HttpRequestMessage message, CancellationToken cancellation)
++        {
++            var headers = message.Headers;
++            if (!headers.Contains("X-Api-Key") && !headers.Contains("X-MediaBrowser-Token") &&
++                !headers.Contains("X-Emby-Token") && !headers.Contains("ApiKey") && !headers.Contains("Authorization"))
++            {
++                return false;
++            }
++
++            var marked = new[] { "X-Api-Key", "X-MediaBrowser-Token", "X-Emby-Token", "ApiKey" }
++                .Where(h => headers.TryGetValues(h, out var values) && values.SequenceEqual(new[] { "oauth" })).ToList();
++            if (marked.Count == 0 && (!headers.TryGetValues("Authorization", out var authorization) || !authorization.SequenceEqual(new[] { "Bearer oauth" })))
++            {
++                return false;
++            }
++
++            var url = message.RequestUri ?? throw new InvalidOperationException("Missing OAuth destination");
++            if (!string.IsNullOrEmpty(headers.Host) && !string.Equals(headers.Host, url.Authority, StringComparison.OrdinalIgnoreCase))
++            {
++                throw new InvalidOperationException("OAuth Host override is not allowed");
++            }
++
++            var targets = JsonSerializer.Deserialize<Dictionary<string, string>>(Required("TARGETS")) ?? throw new InvalidOperationException("Missing OAuth targets");
++            var target = targets.Single(pair => url.Scheme == "https" && url.UserInfo.Length == 0 &&
++                (url.GetLeftPart(UriPartial.Path) == pair.Key || url.GetLeftPart(UriPartial.Path).StartsWith(pair.Key + "/", StringComparison.Ordinal)));
++            foreach (var header in marked)
++            {
++                headers.Remove(header);
++            }
++
++            headers.Authorization = await BearerAsync(target.Key, target.Value, cancellation).ConfigureAwait(false);
++            return true;
++        }
++    }
++}
+diff --git a/src/NzbDrone.Console/Readarr.Console.csproj b/src/NzbDrone.Console/Readarr.Console.csproj
+index f88538d..57f3f34 100644
+--- a/src/NzbDrone.Console/Readarr.Console.csproj
++++ b/src/NzbDrone.Console/Readarr.Console.csproj
+@@ -1,7 +1,7 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+     <OutputType>Exe</OutputType>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+ 
+     <ApplicationIcon>..\NzbDrone.Host\Readarr.ico</ApplicationIcon>
+   </PropertyGroup>
+diff --git a/src/NzbDrone.Core.Test/MetadataSource/MetadataRequestBuilderFixture.cs b/src/NzbDrone.Core.Test/MetadataSource/MetadataRequestBuilderFixture.cs
+index 5a499a2..6cfa18e 100644
+--- a/src/NzbDrone.Core.Test/MetadataSource/MetadataRequestBuilderFixture.cs
++++ b/src/NzbDrone.Core.Test/MetadataSource/MetadataRequestBuilderFixture.cs
+@@ -9,6 +9,23 @@ namespace NzbDrone.Core.Test.MetadataSource
+     [TestFixture]
+     public class MetadataRequestBuilderFixture : CoreTest<MetadataRequestBuilder>
+     {
++        [TestCase("http://rreading-glasses:8788/", "http://rreading-glasses:8788/author/123")]
++        [TestCase("https://example.org/metadata///", "https://example.org/metadata/author/123")]
++        public void should_use_self_hosted_api_root(string source, string expected)
++        {
++            Mocker.GetMock<IConfigService>().Setup(s => s.MetadataSource).Returns(source);
++            Subject.GetRequestBuilder().Create().SetSegment("route", "author/123").Build().Url.ToString().Should().Be(expected);
++        }
++
++        [TestCase("file:///tmp/metadata")]
++        [TestCase("https://user:password@example.org")]
++        [TestCase("https://example.org?q=secret")]
++        public void should_reject_invalid_metadata_bases(string source)
++        {
++            Mocker.GetMock<IConfigService>().Setup(s => s.MetadataSource).Returns(source);
++            Assert.Throws<System.InvalidOperationException>(() => Subject.GetRequestBuilder());
++        }
++
+         [SetUp]
+         public void Setup()
+         {
+diff --git a/src/NzbDrone.Core.Test/Readarr.Core.Test.csproj b/src/NzbDrone.Core.Test/Readarr.Core.Test.csproj
+index 4152bb8..f09d3a2 100644
+--- a/src/NzbDrone.Core.Test/Readarr.Core.Test.csproj
++++ b/src/NzbDrone.Core.Test/Readarr.Core.Test.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <PackageReference Include="System.Buffers" />
+diff --git a/src/NzbDrone.Core/Configuration/ConfigService.cs b/src/NzbDrone.Core/Configuration/ConfigService.cs
+index 41fb7dc..dce309c 100644
+--- a/src/NzbDrone.Core/Configuration/ConfigService.cs
++++ b/src/NzbDrone.Core/Configuration/ConfigService.cs
+@@ -270,7 +270,7 @@ public string MetadataSource
+                 var md = GetValue("MetadataSource", "");
+                 if (md.IsNullOrWhiteSpace())
+                 {
+-                    md = Environment.GetEnvironmentVariable("METADATA_URL");
++                    md = Environment.GetEnvironmentVariable("READARR_METADATA_URL") ?? Environment.GetEnvironmentVariable("METADATA_URL");
+                 }
+ 
+                 if (md.IsNullOrWhiteSpace())
+diff --git a/src/NzbDrone.Core/Download/Clients/Sabnzbd/SabnzbdProxy.cs b/src/NzbDrone.Core/Download/Clients/Sabnzbd/SabnzbdProxy.cs
+index 078f891..49ad8ab 100644
+--- a/src/NzbDrone.Core/Download/Clients/Sabnzbd/SabnzbdProxy.cs
++++ b/src/NzbDrone.Core/Download/Clients/Sabnzbd/SabnzbdProxy.cs
+@@ -169,7 +169,11 @@ private HttpRequestBuilder BuildRequest(string mode, SabnzbdSettings settings)
+ 
+             requestBuilder.LogResponseContent = true;
+ 
+-            if (settings.ApiKey.IsNotNullOrWhiteSpace())
++            if (settings.ApiKey == "oauth")
++            {
++                requestBuilder.Headers["X-Api-Key"] = "oauth";
++            }
++            else if (settings.ApiKey.IsNotNullOrWhiteSpace())
+             {
+                 requestBuilder.AddSuffixQueryParam("apikey", settings.ApiKey);
+             }
+diff --git a/src/NzbDrone.Core/Localization/Core/en.json b/src/NzbDrone.Core/Localization/Core/en.json
+index 93207db..e83d544 100644
+--- a/src/NzbDrone.Core/Localization/Core/en.json
++++ b/src/NzbDrone.Core/Localization/Core/en.json
+@@ -1,4 +1,6 @@
+ {
++  "SelfHostedBooksHelp": "Enter the rreading-glasses base URL, including any proxy prefix. Change the example hostname to match your server. Leave blank for the configured default.",
++  "UseReadingGlasses": "Use self-hosted rreading-glasses",
+   "20MinutesTwenty": "20 Minutes: {0}",
+   "45MinutesFourtyFive": "45 Minutes: {0}",
+   "60MinutesSixty": "60 Minutes: {0}",
+diff --git a/src/NzbDrone.Core/MediaFiles/AudioTag.cs b/src/NzbDrone.Core/MediaFiles/AudioTag.cs
+index 572c725..3a2de4b 100644
+--- a/src/NzbDrone.Core/MediaFiles/AudioTag.cs
++++ b/src/NzbDrone.Core/MediaFiles/AudioTag.cs
+@@ -58,7 +58,7 @@ public void Read(string path)
+             TagLib.File file = null;
+             try
+             {
+-                file = TagLib.File.Create(path);
++                file = MediaStorage.MediaStore.Owns(path) ? TagLib.File.Create(new ObjectTagFile(path)) : TagLib.File.Create(path);
+                 var tag = file.Tag;
+ 
+                 Title = tag.Title ?? tag.TitleSort;
+@@ -206,7 +206,7 @@ private int EstimateBitrate(TagLib.File file, string path)
+             try
+             {
+                 // Taglib File.Length is unreliable so use System.IO
+-                var size = new System.IO.FileInfo(path).Length;
++                var size = MediaStorage.MediaStore.Owns(path) ? MediaStorage.MediaStore.Info(path).Size : new System.IO.FileInfo(path).Length;
+                 var duration = file.Properties.Duration.TotalSeconds;
+                 bitrate = (int)((size * 8L) / (duration * 1024));
+ 
+@@ -311,7 +311,7 @@ public void Write(string path)
+             TagLib.File file = null;
+             try
+             {
+-                file = TagLib.File.Create(path);
++                file = MediaStorage.MediaStore.Owns(path) ? TagLib.File.Create(new ObjectTagFile(path)) : TagLib.File.Create(path);
+                 var tag = file.Tag;
+ 
+                 // do the ones with direct support in TagLib
+diff --git a/src/NzbDrone.Core/MediaFiles/AudioTagService.cs b/src/NzbDrone.Core/MediaFiles/AudioTagService.cs
+index 6816ba3..e689328 100644
+--- a/src/NzbDrone.Core/MediaFiles/AudioTagService.cs
++++ b/src/NzbDrone.Core/MediaFiles/AudioTagService.cs
+@@ -136,7 +136,7 @@ public void RemoveAllTags(string path)
+             TagLib.File file = null;
+             try
+             {
+-                file = TagLib.File.Create(path);
++                file = MediaStorage.MediaStore.Owns(path) ? TagLib.File.Create(new ObjectTagFile(path)) : TagLib.File.Create(path);
+                 file.RemoveTags(TagLib.TagTypes.AllTags);
+                 file.Save();
+             }
+diff --git a/src/NzbDrone.Core/MediaFiles/AzwTag/AzwTagException.cs b/src/NzbDrone.Core/MediaFiles/AzwTag/AzwTagException.cs
+index f4f368d..5c3f95c 100644
+--- a/src/NzbDrone.Core/MediaFiles/AzwTag/AzwTagException.cs
++++ b/src/NzbDrone.Core/MediaFiles/AzwTag/AzwTagException.cs
+@@ -10,6 +10,7 @@ public AzwTagException(string message)
+         {
+         }
+ 
++        [System.Obsolete("Formatter-based serialization is obsolete.")]
+         protected AzwTagException(System.Runtime.Serialization.SerializationInfo info,
+             System.Runtime.Serialization.StreamingContext context)
+             : base(info, context)
+diff --git a/src/NzbDrone.Core/MediaFiles/BookImport/RecycleBinException.cs b/src/NzbDrone.Core/MediaFiles/BookImport/RecycleBinException.cs
+index 9c1239c..fcb85f6 100644
+--- a/src/NzbDrone.Core/MediaFiles/BookImport/RecycleBinException.cs
++++ b/src/NzbDrone.Core/MediaFiles/BookImport/RecycleBinException.cs
+@@ -20,6 +20,7 @@ public RecycleBinException(string message, Exception innerException)
+         {
+         }
+ 
++        [System.Obsolete("Formatter-based serialization is obsolete.")]
+         protected RecycleBinException(SerializationInfo info, StreamingContext context)
+             : base(info, context)
+         {
+diff --git a/src/NzbDrone.Core/MediaFiles/BookImport/RootFolderNotFoundException.cs b/src/NzbDrone.Core/MediaFiles/BookImport/RootFolderNotFoundException.cs
+index e5a3970..74621d9 100644
+--- a/src/NzbDrone.Core/MediaFiles/BookImport/RootFolderNotFoundException.cs
++++ b/src/NzbDrone.Core/MediaFiles/BookImport/RootFolderNotFoundException.cs
+@@ -20,6 +20,7 @@ public RootFolderNotFoundException(string message, Exception innerException)
+         {
+         }
+ 
++        [System.Obsolete("Formatter-based serialization is obsolete.")]
+         protected RootFolderNotFoundException(SerializationInfo info, StreamingContext context)
+             : base(info, context)
+         {
+diff --git a/src/NzbDrone.Core/MediaFiles/EpubTag/EpubReader.cs b/src/NzbDrone.Core/MediaFiles/EpubTag/EpubReader.cs
+index e7919e4..8a69ffc 100644
+--- a/src/NzbDrone.Core/MediaFiles/EpubTag/EpubReader.cs
++++ b/src/NzbDrone.Core/MediaFiles/EpubTag/EpubReader.cs
+@@ -25,14 +25,14 @@ public static EpubBookRef OpenBook(string filePath)
+         /// <returns></returns>
+         public static Task<EpubBookRef> OpenBookAsync(string filePath)
+         {
+-            if (!File.Exists(filePath))
++            if (!MediaStorage.MediaStore.Exists(filePath))
+             {
+                 if (!filePath.StartsWith(@"\\?\"))
+                 {
+                     filePath = @"\\?\" + filePath;
+                 }
+ 
+-                if (!File.Exists(filePath))
++                if (!MediaStorage.MediaStore.Exists(filePath))
+                 {
+                     throw new FileNotFoundException("Specified epub file not found.", filePath);
+                 }
+@@ -63,7 +63,7 @@ private static async Task<EpubBookRef> OpenBookAsync(ZipArchive zipArchive, stri
+ 
+         private static ZipArchive GetZipArchive(string filePath)
+         {
+-            return ZipFile.OpenRead(filePath);
++            return MediaStorage.MediaStore.Owns(filePath) ? new ZipArchive(MediaStorage.MediaStore.Open(filePath), ZipArchiveMode.Read) : ZipFile.OpenRead(filePath);
+         }
+     }
+ }
+diff --git a/src/NzbDrone.Core/MediaFiles/ObjectTagFile.cs b/src/NzbDrone.Core/MediaFiles/ObjectTagFile.cs
+new file mode 100644
+index 0000000..e24fc4d
+--- /dev/null
++++ b/src/NzbDrone.Core/MediaFiles/ObjectTagFile.cs
+@@ -0,0 +1,22 @@
++using System.IO;
++using MediaStorage;
++
++namespace NzbDrone.Core.MediaFiles
++{
++    internal sealed class ObjectTagFile : TagLib.File.IFileAbstraction
++    {
++        public ObjectTagFile(string name)
++        {
++            Name = name;
++        }
++
++        public string Name { get; }
++        public Stream ReadStream => MediaStore.Open(Name);
++        public Stream WriteStream => MediaStore.Open(Name, FileMode.OpenOrCreate);
++
++        public void CloseStream(Stream stream)
++        {
++            stream.Dispose();
++        }
++    }
++}
+diff --git a/src/NzbDrone.Core/MetadataSource/BookInfo/BookInfoProxy.cs b/src/NzbDrone.Core/MetadataSource/BookInfo/BookInfoProxy.cs
+index 3b0d7d1..fdcdeb6 100644
+--- a/src/NzbDrone.Core/MetadataSource/BookInfo/BookInfoProxy.cs
++++ b/src/NzbDrone.Core/MetadataSource/BookInfo/BookInfoProxy.cs
+@@ -289,11 +289,6 @@ private List<Book> Search(string query, bool getAllEditions)
+                     return new List<Book>();
+                 }
+ 
+-                if (ids.Count == 1)
+-                {
+-                    return SearchByGoodreadsBookId(ids[0], false);
+-                }
+-
+                 try
+                 {
+                     return MapSearchResult(ids);
+diff --git a/src/NzbDrone.Core/MetadataSource/MetadataRequestBuilder.cs b/src/NzbDrone.Core/MetadataSource/MetadataRequestBuilder.cs
+index 577d9fc..7ff0070 100644
+--- a/src/NzbDrone.Core/MetadataSource/MetadataRequestBuilder.cs
++++ b/src/NzbDrone.Core/MetadataSource/MetadataRequestBuilder.cs
+@@ -1,4 +1,4 @@
+-using NzbDrone.Common.Extensions;
++using System;
+ using NzbDrone.Common.Http;
+ using NzbDrone.Core.Configuration;
+ 
+@@ -20,7 +20,15 @@ public MetadataRequestBuilder(IConfigService configService)
+ 
+         public IHttpRequestBuilderFactory GetRequestBuilder()
+         {
+-            return new HttpRequestBuilder(_configService.MetadataSource.TrimEnd("/") + "/{route}").KeepAlive().CreateFactory();
++            var source = _configService.MetadataSource?.Trim().TrimEnd('/');
++            if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) ||
++                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
++                uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
++            {
++                throw new InvalidOperationException("Use an HTTP or HTTPS metadata base URL without credentials, query or fragment.");
++            }
++
++            return new HttpRequestBuilder(source + "/{route}").KeepAlive().CreateFactory();
+         }
+     }
+ }
+diff --git a/src/NzbDrone.Core/Notifications/Webhook/WebhookProxy.cs b/src/NzbDrone.Core/Notifications/Webhook/WebhookProxy.cs
+index 23a7fbd..05d05b0 100644
+--- a/src/NzbDrone.Core/Notifications/Webhook/WebhookProxy.cs
++++ b/src/NzbDrone.Core/Notifications/Webhook/WebhookProxy.cs
+@@ -38,7 +38,11 @@ public void SendWebhook(WebhookPayload body, WebhookSettings settings)
+                 request.Headers.ContentType = "application/json";
+                 request.SetContent(body.ToJson());
+ 
+-                if (settings.Username.IsNotNullOrWhiteSpace() || settings.Password.IsNotNullOrWhiteSpace())
++                if (settings.UseOAuth)
++                {
++                    request.Headers.Add("X-Api-Key", "oauth");
++                }
++                else if (settings.Username.IsNotNullOrWhiteSpace() || settings.Password.IsNotNullOrWhiteSpace())
+                 {
+                     request.Credentials = new BasicNetworkCredential(settings.Username, settings.Password);
+                 }
+diff --git a/src/NzbDrone.Core/Notifications/Webhook/WebhookSettings.cs b/src/NzbDrone.Core/Notifications/Webhook/WebhookSettings.cs
+index dd850e5..b9b2504 100644
+--- a/src/NzbDrone.Core/Notifications/Webhook/WebhookSettings.cs
++++ b/src/NzbDrone.Core/Notifications/Webhook/WebhookSettings.cs
+@@ -35,6 +35,9 @@ public WebhookSettings()
+         [FieldDefinition(3, Label = "Password", Type = FieldType.Password, Privacy = PrivacyLevel.Password)]
+         public string Password { get; set; }
+ 
++        [FieldDefinition(4, Label = "OAuth client credentials", Type = FieldType.Checkbox, HelpText = "Requires a configured HTTPS OAuth target. Leave username and password blank.")]
++        public bool UseOAuth { get; set; }
++
+         public NzbDroneValidationResult Validate()
+         {
+             return new NzbDroneValidationResult(Validator.Validate(this));
+diff --git a/src/NzbDrone.Core/Readarr.Core.csproj b/src/NzbDrone.Core/Readarr.Core.csproj
+index caf4520..47b8848 100644
+--- a/src/NzbDrone.Core/Readarr.Core.csproj
++++ b/src/NzbDrone.Core/Readarr.Core.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <PackageReference Include="Dapper" />
+@@ -8,9 +8,6 @@
+     <PackageReference Include="LazyCache" />
+     <PackageReference Include="Microsoft.Data.SqlClient" />
+     <PackageReference Include="Polly" />
+-    <PackageReference Include="System.Text.Json" />
+-    <PackageReference Include="System.Text.Encoding.CodePages" />
+-    <PackageReference Include="System.Memory" />
+     <PackageReference Include="Microsoft.Extensions.Caching.Memory" />
+     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+     <PackageReference Include="Microsoft.Extensions.Logging" />
+diff --git a/src/NzbDrone.Host.Test/Readarr.Host.Test.csproj b/src/NzbDrone.Host.Test/Readarr.Host.Test.csproj
+index c8d5abf..eee3a22 100644
+--- a/src/NzbDrone.Host.Test/Readarr.Host.Test.csproj
++++ b/src/NzbDrone.Host.Test/Readarr.Host.Test.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <ProjectReference Include="..\NzbDrone.Host\Readarr.Host.csproj" />
+diff --git a/src/NzbDrone.Host/Bootstrap.cs b/src/NzbDrone.Host/Bootstrap.cs
+index 74535a4..f5bfcc8 100644
+--- a/src/NzbDrone.Host/Bootstrap.cs
++++ b/src/NzbDrone.Host/Bootstrap.cs
+@@ -52,6 +52,7 @@ public static void Start(string[] args, Action<IHostBuilder> trayCallback = null
+                             Environment.ProcessPath,
+                             Assembly.GetExecutingAssembly().GetName().Version);
+ 
++                MediaOAuth.NativeSettings.Load("Readarr");
+                 var startupContext = new StartupContext(args);
+ 
+                 LongPathSupport.Enable();
+@@ -269,7 +270,7 @@ private static X509Certificate2 ValidateSslCertificate(string cert, string passw
+ 
+             try
+             {
+-                certificate = new X509Certificate2(cert, password, X509KeyStorageFlags.DefaultKeySet);
++                certificate = X509CertificateLoader.LoadPkcs12FromFile(cert, password, X509KeyStorageFlags.DefaultKeySet);
+             }
+             catch (CryptographicException ex)
+             {
+diff --git a/src/NzbDrone.Host/MediaSettings/settings.html b/src/NzbDrone.Host/MediaSettings/settings.html
+new file mode 100644
+index 0000000..9e494fd
+--- /dev/null
++++ b/src/NzbDrone.Host/MediaSettings/settings.html
+@@ -0,0 +1,38 @@
++<!doctype html>
++<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Storage and OAuth</title>
++<style>
++:root{color-scheme:dark;font:16px/1.5 system-ui;background:#111820;color:#e3e9ef}
++body{max-width:850px;margin:auto;padding:3vw}h1{font-size:2rem;margin:0}h2{font-size:1.2rem;margin:0 0 .6rem}
++section,footer{background:#19232e;border:1px solid #354556;border-radius:12px;margin:18px 0;padding:22px}
++.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:16px}
++label,small,p{color:#b9c9d8}label{display:block;font-size:.91rem}
++input,select,textarea,button{box-sizing:border-box;color:inherit;font:inherit;background:#0f1720;border:1px solid #46596b;border-radius:6px;padding:.68em}
++input,select,textarea{display:block;width:100%;margin-top:5px;color:white}input[type=checkbox]{display:inline;width:auto}
++button{cursor:pointer;margin:6px 8px 0 0}button.primary{background:#72e1bd;color:#0c2824;font-weight:650}
++button:hover{border-color:#72e1bd}code,output{color:#83e5c5;overflow-wrap:anywhere}strong{color:#ffbe82}
++footer{position:sticky;bottom:0}footer output{display:block}#error{display:block;color:#ffb199}#objects{max-height:12em;overflow:auto}
++</style><script src="media-settings.js" defer></script></head>
++<body><small id="app">ADMINISTRATION</small><h1>Storage and OAuth</h1>
++<section id="entry"><h2>Unlock settings</h2><p>Use the administrator key from this instance’s private <code>admin.key</code> file.</p>
++<label>Administrator key<input id="key" type="password" autocomplete="off"></label><button id="unlock" class="primary">Unlock</button></section>
++<main hidden>
++<section><h2>S3 storage</h2><p id="tip"></p>
++<label>Storage mode<select id="Mode"><option value="">Local only</option><option value="primary">Primary S3 · read and write</option><option value="primary-ro">Primary S3 · read only</option></select></label>
++<p id="legacy">Choose a primary mode to enable direct object storage.</p>
++<p id="primary" hidden>Reads request only the needed ranges. Writes publish on sync or close. Renames and deletions change the bucket. Use one writer per prefix and enable versioning. Restart after saving, then select the displayed path in the application.</p>
++<div class="grid" id="storage"></div>
++<p>Use the path below in the application’s folder settings after storage is ready.</p><code id="path"></code>
++<p><strong id="storeState"></strong></p><p id="storageError"></p>
++<p><button id="test">Test connection</button><button id="flush" hidden>Flush primary writes</button></p>
++
++</section>
++<section><h2>OAuth · Service access</h2><p>Use a confidential machine-only registration. Allowed clients receive full API access. Separate client IDs with commas.</p><div class="grid" id="service"></div></section>
++<section><h2>OAuth · Browser login</h2><p id="loginHelp"></p><div class="grid" id="login"></div></section>
++<section id="scimPanel" hidden><h2>SCIM 2.0 · Jellyfin</h2>
++<label>Configuration<select id="SCIM_MODE"><option value="">Use server configuration</option><option value="disabled">Disabled</option><option value="enabled">Enabled</option></select></label>
++<p>For inbound user and group provisioning, register the server URL followed by <code>/scim/v2</code> and set a separate provisioning token. For imports, enter a directory URL and either a read token or OAuth scope. Set role mappings in scim.json.</p>
++<div class="grid" id="scim"></div><p>Restart Jellyfin after saving. Preview imports using the admin endpoint <code>POST /SCIM/Import?dryRun=true</code> before scheduling the task.</p></section>
++<footer><output id="status"></output><small>Restart after changing an active primary store or OAuth settings.</small><br>
++<button id="save" class="primary">Save settings</button><button id="lock">Lock</button></footer>
++</main><strong id="error" role="alert"></strong></body></html>
+diff --git a/src/NzbDrone.Host/MediaSettings/settings.js b/src/NzbDrone.Host/MediaSettings/settings.js
+new file mode 100644
+index 0000000..c104080
+--- /dev/null
++++ b/src/NzbDrone.Host/MediaSettings/settings.js
+@@ -0,0 +1,95 @@
++"use strict";
++const $ = id => document.getElementById(id);
++let key="",revision="",timer,fields=[];
++const tips={
++ Radarr:"Use a movie root with copy imports.",Sonarr:"Use a series root with copy imports.",
++ Lidarr:"Use a music root with copy imports.",Readarr:"Use a book root with copy imports.",
++ Bazarr:"Use the absolute custom subtitle folder.",jellyfin:"Add the directory to a library. Use read-only mode for an existing media prefix.",
++ qBittorrent:"Use a local incomplete directory and this final save path for automatic relocation, or reverse them.",
++ sabnzbd:"Keep the completed folder local for temporary processing. Successful jobs publish to this prefix automatically.",
++ Ombi:"Use this directory for --storage with OMBI_SQLITE_PATH pointing at a separate local directory. Keep the prefix private."
++};
++function add(group,id,label,type="text",hint=""){
++ const box=document.createElement("div"),caption=document.createElement("label");
++ const input=document.createElement(type==="json"?"textarea":"input");
++ input.id=id;input.autocomplete="off";input.spellcheck=false;input.placeholder=hint;
++ if(type!=="json")input.type=type;
++ caption.textContent=label;caption.append(input);box.append(caption);
++ if(type==="password"){
++  const clear=document.createElement("label"),check=document.createElement("input");
++  check.type="checkbox";check.id="clear"+id;clear.append(check," Clear saved value");box.append(clear);
++ }
++ $(group).append(box);fields.push(input);
++}
++function build(app){
++ $("app").textContent=app+" / ADMINISTRATION";$("tip").textContent=tips[app];
++ fields.push($("Mode"));
++ for(const args of [["Bucket","Bucket"],["Prefix","Dedicated prefix","text","media/music"],["Region","Region","text","us-east-1"],["Endpoint","Endpoint · blank for AWS","text","https://s3.example.net"],["Access","Access key ID"],["Secret","Secret access key","password"],["Session","Session token · optional","password"],["PathStyle","Force path-style requests","checkbox"]])add("storage",...args);
++ for(const args of [["RESOURCE","Public application URL"],["ISSUER","Issuer"],["TOKEN_URL","Token endpoint"],["INTROSPECTION_URL","Introspection endpoint"],["CLIENT_ID","Service client ID"],["CLIENT_SECRET","Service client secret","password"],["SCOPE","Required API scope"],["ALLOWED_CLIENTS","Allowed client IDs"]])add("service",...args);
++ if(!["qBittorrent","sabnzbd","jellyfin"].includes(app))add("service","TARGETS","Outbound targets and scopes","json",'{"https://server.example":"server.api"}');
++ if(["Radarr","Sonarr","Bazarr"].includes(app)){
++ $("loginHelp").textContent=app==="Bazarr"?"Use Settings → Authentication → OIDC for interactive login.":"Use Settings → General → Security → OpenID Connect for interactive login.";
++ return;
++ }
++ $("loginHelp").textContent="Uses the public application URL and issuer above. Register the application URL followed by /oauth/callback.";
++ add("login","LOGIN_ID","Browser client ID");add("login","LOGIN_SECRET","Browser secret","password");
++ if(app==="jellyfin"){
++ $("scimPanel").hidden=false;fields.push($("SCIM_MODE"));
++ for(const args of [["SCIM_PROVISIONING_TOKEN","Inbound provisioning token","password"],["SCIM_DIRECTORY","Upstream directory URL"],["SCIM_DIRECTORY_TOKEN","Directory read token","password"],["SCIM_SCOPE","Directory OAuth scope"],["SCIM_PAGE","Page size","number","100"],["SCIM_FILTER","Directory filter"],["SCIM_GROUPS","Import groups","checkbox"],["SCIM_ISSUER","Trusted login issuer · optional"],["SCIM_EXTERNAL","Use externalId for directory login bindings","checkbox"]])add("scim",...args);
++ $("loginHelp").textContent="Use the Jellyfin server registration and platform IDs. Clear the server ID to return to the server configuration file.";
++ add("login","JELLY_CLIENTS","Platform clients","json",'{"web":"web-client"}');
++ add("login","JELLY_USERS","Subject bindings","json",'[{"Subject":"subject","UserId":"uuid"}]');
++ add("login","JELLY_SCOPE","Login scopes","text","openid jellyfin");return;
++ }
++ add("login","SUBJECT","Allowed subject");
++ if(app==="Ombi")add("login","USER_ID","Local user ID");
++ if(["qBittorrent","sabnzbd"].includes(app)){add("login","AUTHORIZE_URL","Authorization endpoint");add("login","USERINFO_URL","UserInfo endpoint")}
++}
++function modeView(){
++ const primary=$("Mode").value.startsWith("primary");
++ $("legacy").hidden=primary;$("primary").hidden=!primary;
++ $("flush").hidden=!primary;
++}
++$("Mode").onchange=modeView;
++function show(data){
++ if(!fields.length)build(data.app);
++ if(data.config){
++ revision=data.revision;
++ for(const el of fields){
++ const val=data.config[el.id]||"";
++ if(el.type==="password"){el.value="";el.placeholder=val?"Saved · leave blank to keep":"";$("clear"+el.id).checked=false}
++ else if(el.type==="checkbox")el.checked=val==="yes";
++ else el.value=val;
++ }
++ }
++ modeView();
++ $("path").textContent=data.path||(data.direct===undefined?"Local storage":"Unavailable");
++ $("storeState").textContent=data.restart?"Restart required to apply storage settings.":data.direct===undefined?"":data.direct?"Direct SDK access ready":"SDK unavailable. Check storage settings.";
++
++ $("storageError").textContent=data.lastError||"";
++ $("status").textContent=data.status;
++
++ $("entry").hidden=true;document.querySelector("main").hidden=false;
++}
++async function run(action){
++ clearTimeout(timer);$("error").textContent="";
++ try{
++ if(!window.isSecureContext)throw Error("Use HTTPS or localhost to manage settings.");
++ if(action==="load")key=$("key").value.trim();
++ const config={};
++ if(["save","test"].includes(action))for(const el of fields){
++ config[el.id]=el.type==="checkbox"?(el.checked?"yes":""):el.value;
++ if(el.type==="password"&&$("clear"+el.id).checked)config["clear"+el.id]="yes";
++ }
++ const payload=JSON.stringify({action,key,config,revision});
++ const response=await fetch(location.pathname,{method:"POST",redirect:"error",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({payload}).toString()});
++ if(!response.ok)throw Error("Request failed ("+response.status+"). Check your application login.");
++ const data=await response.json();if(data.error)throw Error(data.error);
++ $("key").value="";show(data);
++ timer=setTimeout(()=>run("status"),data.running?1700:20000);
++ }catch(e){$("error").textContent=e.message;$("error").scrollIntoView({block:"nearest"})}
++}
++$("unlock").onclick=()=>run("load");
++$("key").onkeydown=e=>{if(e.key==="Enter")run("load")};
++$("lock").onclick=()=>location.reload();
++for(const action of ["test","save","flush"])$(action).onclick=()=>run(action);
+diff --git a/src/NzbDrone.Host/NativeSettings.cs b/src/NzbDrone.Host/NativeSettings.cs
+new file mode 100644
+index 0000000..be65059
+--- /dev/null
++++ b/src/NzbDrone.Host/NativeSettings.cs
+@@ -0,0 +1,296 @@
++#nullable disable
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++using System.Security.Cryptography;
++using System.Text;
++using System.Text.Json;
++using MediaStorage;
++using Microsoft.AspNetCore.Builder;
++using Microsoft.AspNetCore.Http;
++
++namespace MediaOAuth
++{
++    internal static class NativeSettings
++    {
++        private static readonly object Gate = new();
++        private static readonly string[] Fields = "Mode Bucket Prefix Region Endpoint Access Secret Session PathStyle ISSUER RESOURCE TOKEN_URL INTROSPECTION_URL CLIENT_ID CLIENT_SECRET SCOPE ALLOWED_CLIENTS TARGETS LOGIN_ID LOGIN_SECRET SUBJECT USER_ID AUTHORIZE_URL USERINFO_URL JELLY_CLIENTS JELLY_USERS JELLY_SCOPE SCIM_MODE SCIM_DIRECTORY SCIM_DIRECTORY_TOKEN SCIM_PROVISIONING_TOKEN SCIM_SCOPE SCIM_PAGE SCIM_FILTER SCIM_GROUPS SCIM_ISSUER SCIM_EXTERNAL".Split(' ');
++        private static readonly Dictionary<string, string[]> Secrets = new()
++        {
++            ["Secret"] = new[] { "Endpoint", "Region", "Access" },
++            ["Session"] = new[] { "Endpoint", "Region", "Access" },
++            ["CLIENT_SECRET"] = new[] { "TOKEN_URL", "ISSUER", "CLIENT_ID" },
++            ["LOGIN_SECRET"] = new[] { "ISSUER", "TOKEN_URL", "LOGIN_ID" },
++            ["SCIM_DIRECTORY_TOKEN"] = new[] { "SCIM_DIRECTORY" },
++            ["SCIM_PROVISIONING_TOKEN"] = Array.Empty<string>()
++        };
++
++        private static string App;
++        private static string DirectoryPath;
++        private static string Admin;
++        private static string Active;
++        private static FileStream Instance;
++        private static Dictionary<string, string> Current = new();
++
++
++
++        private static string RandomHex() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
++
++        private static void SaveFile(string path, string value)
++        {
++            var tmp = path + "." + RandomHex();
++            try
++            {
++                File.WriteAllText(tmp, value);
++                Restrict(tmp, "600");
++                File.Move(tmp, path, true);
++            }
++            finally
++            {
++                File.Delete(tmp);
++            }
++        }
++
++        private static void Restrict(string path, string mode)
++        {
++            if (OperatingSystem.IsWindows()) return;
++#if NET7_0_OR_GREATER
++            File.SetUnixFileMode(path, (UnixFileMode)Convert.ToInt32(mode, 8));
++#else
++            var info = new System.Diagnostics.ProcessStartInfo("/bin/chmod") { UseShellExecute = false };
++            info.ArgumentList.Add(mode);
++            info.ArgumentList.Add(path);
++            using var process = System.Diagnostics.Process.Start(info);
++            process.WaitForExit();
++            if (process.ExitCode != 0) throw new IOException("Cannot secure settings.");
++#endif
++        }
++
++        private static string Root(Dictionary<string, string> config)
++        {
++            if (string.IsNullOrEmpty(config.GetValueOrDefault("Mode"))) return "";
++            var id = SHA256.HashData(Encoding.UTF8.GetBytes(config.GetValueOrDefault("Endpoint") + "\n" + config["Bucket"] + "\n" + config["Prefix"]));
++            return Path.Combine(DirectoryPath, "store-" + Convert.ToHexString(id, 0, 12).ToLowerInvariant(), "objects");
++        }
++
++        internal static void Load(string name)
++        {
++            App = name;
++            var parent = Environment.GetEnvironmentVariable("MEDIA_SETTINGS_DIR") ??
++                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.DoNotVerify), "media-native");
++            if (!Path.IsPathFullyQualified(parent)) throw new IOException("Expected an absolute settings path.");
++            DirectoryPath = Path.Combine(parent, name);
++            Directory.CreateDirectory(DirectoryPath);
++            if (new DirectoryInfo(DirectoryPath).LinkTarget != null) throw new IOException("Unsafe settings path.");
++            Restrict(DirectoryPath, "700");
++            Instance = new FileStream(Path.Combine(DirectoryPath, "instance.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
++            var key = Path.Combine(DirectoryPath, "admin.key");
++            if (!File.Exists(key)) SaveFile(key, RandomHex() + "\n");
++            Admin = File.ReadAllText(key).Trim();
++            if (Admin.Length != 64) throw new IOException("Invalid settings key.");
++            Console.Error.WriteLine(name + " administrator key file: " + key);
++            var path = Path.Combine(DirectoryPath, "settings.json");
++            if (File.Exists(path)) Current = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
++            foreach (var field in Fields) Current.TryAdd(field, "");
++            Validate(Current);
++            foreach (var field in Fields.Where(k => Current[k].Length > 0 && k.ToUpperInvariant() == k))
++            {
++                if (field.StartsWith("SCIM_", StringComparison.Ordinal))
++                {
++                    continue;
++                }
++                else
++                {
++                    Environment.SetEnvironmentVariable("MEDIA_OAUTH_" + field, Current[field]);
++                }
++            }
++
++            Active = Root(Current);
++            if (Active.Length > 0)
++            {
++                MediaStore.Configure(Current, Active);
++                AppDomain.CurrentDomain.ProcessExit += (_, _) =>
++                {
++                    try { MediaStore.Flush(); }
++                    catch (Exception) { Console.Error.WriteLine("S3 shutdown flush failed."); }
++                };
++            }
++
++            if (Environment.GetEnvironmentVariable("MEDIA_PRIMARY_REQUIRED") == "1")
++            {
++                if (Active.Length == 0) throw new IOException("Primary S3 storage is required.");
++                MediaStore.Test(Current);
++            }
++        }
++
++        private static bool SafeUrl(string text, bool endpoint = false)
++        {
++            return Uri.TryCreate(text, UriKind.Absolute, out var url) && url.Host.Length > 0 &&
++                url.UserInfo.Length == 0 && url.Query.Length == 0 && url.Fragment.Length == 0 &&
++                (!endpoint || url.AbsolutePath == "/") &&
++                (url.Scheme == "https" || (endpoint && url.IsLoopback && url.Scheme == "http"));
++        }
++
++        private static void Validate(Dictionary<string, string> f)
++        {
++            void Require(params string[] names)
++            {
++                foreach (var k in names)
++                    if (f[k].Length == 0) throw new InvalidDataException("Missing " + k);
++            }
++
++            if (f["Mode"] != "")
++            {
++                if (f["Mode"] != "primary" && f["Mode"] != "primary-ro")
++                    throw new InvalidDataException("Select a primary storage mode.");
++                Require("Bucket", "Region", "Prefix", "Access", "Secret");
++                if (f["Endpoint"] != "" && !SafeUrl(f["Endpoint"], true)) throw new InvalidDataException("Invalid S3 endpoint.");
++                if (f["Prefix"].Split('/').Any(s => s.Length == 0 || s.StartsWith('.') || s.Contains('\\')) ||
++                    !System.Text.RegularExpressions.Regex.IsMatch(f["Bucket"], "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$") ||
++                    !System.Text.RegularExpressions.Regex.IsMatch(f["Region"], "^[a-z0-9-]+$"))
++                    throw new InvalidDataException("Invalid bucket, region or prefix.");
++            }
++
++            foreach (var k in new[] { "ISSUER", "RESOURCE", "TOKEN_URL", "INTROSPECTION_URL", "SCIM_DIRECTORY", "SCIM_ISSUER" })
++                if (f[k] != "" && !SafeUrl(f[k])) throw new InvalidDataException("Invalid HTTPS URL for " + k);
++            if (f["RESOURCE"].EndsWith('/')) throw new InvalidDataException("Remove the trailing slash from the public URL.");
++            if (f["LOGIN_ID"] != "")
++            {
++                Require("ISSUER", "RESOURCE", "LOGIN_SECRET");
++                if (App == "jellyfin") Require("JELLY_CLIENTS", "JELLY_USERS");
++                else Require("SUBJECT");
++                if (App == "Ombi") Require("USER_ID");
++            }
++
++            if (f["ALLOWED_CLIENTS"] != "" || f["TARGETS"] != "") Require("CLIENT_ID", "CLIENT_SECRET", "TOKEN_URL");
++            if (f["ALLOWED_CLIENTS"] != "") Require("ISSUER", "RESOURCE", "SCOPE", "INTROSPECTION_URL");
++            if (f["TARGETS"] != "" && JsonSerializer.Deserialize<Dictionary<string, string>>(f["TARGETS"]).Any(t => !SafeUrl(t.Key) || string.IsNullOrWhiteSpace(t.Value)))
++                throw new InvalidDataException("Invalid OAuth targets.");
++            if (f["JELLY_CLIENTS"] != "" && JsonSerializer.Deserialize<Dictionary<string, string>>(f["JELLY_CLIENTS"]).Count == 0)
++                throw new InvalidDataException("Invalid platform client map.");
++            if (f["JELLY_USERS"] != "")
++            {
++                var users = JsonSerializer.Deserialize<List<Dictionary<string, string>>>(f["JELLY_USERS"]);
++                if (users.Count == 0 || users.Any(u => string.IsNullOrEmpty(u.GetValueOrDefault("Subject")) || !Guid.TryParse(u.GetValueOrDefault("UserId"), out _)))
++                    throw new InvalidDataException("Invalid Jellyfin subject bindings.");
++            }
++
++            if (f["SCIM_MODE"] != "" && f["SCIM_MODE"] != "enabled" && f["SCIM_MODE"] != "disabled")
++                throw new InvalidDataException("Invalid SCIM mode.");
++            if (App == "jellyfin" && f["SCIM_MODE"] == "enabled")
++            {
++                var push = f["SCIM_PROVISIONING_TOKEN"];
++                var methods = (f["SCIM_DIRECTORY_TOKEN"] == "" ? 0 : 1) + (f["SCIM_SCOPE"] == "" ? 0 : 1);
++                if ((f["SCIM_DIRECTORY"] == "" ? methods != 0 || push == "" : methods != 1) ||
++                    (push.Length != 0 && (push.Length < 32 || push.Any(char.IsWhiteSpace) ||
++                    push == f["SCIM_DIRECTORY_TOKEN"] || push == f["CLIENT_SECRET"] || push == f["LOGIN_SECRET"])))
++                    throw new InvalidDataException("Invalid SCIM credentials.");
++                if (f["SCIM_PAGE"] != "" && (!int.TryParse(f["SCIM_PAGE"], out var page) || page < 1 || page > 1000))
++                    throw new InvalidDataException("Invalid SCIM page size.");
++            }
++        }
++
++        private static string Call(string action, string value)
++        {
++            if (action == "page" || action == "script")
++            {
++                using var reader = new StreamReader(typeof(NativeSettings).Assembly.GetManifestResourceStream(action == "page" ? "MediaSettings.html" : "MediaSettings.js"));
++                return reader.ReadToEnd();
++            }
++
++            lock (Gate)
++            {
++                try
++                {
++                    using var document = JsonDocument.Parse(value);
++                    var request = document.RootElement;
++                    var key = request.GetProperty("key").GetString();
++                    if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(Admin), Encoding.UTF8.GetBytes(key)))
++                        throw new InvalidDataException("Invalid administrator key.");
++                    var operation = request.GetProperty("action").GetString();
++                    var status = "Ready";
++                    if (operation == "save" || operation == "test")
++                    {
++                        var revision = request.TryGetProperty("revision", out var rev) ? rev.GetString() : "";
++                        if (revision != Current.GetValueOrDefault("revision", "")) throw new InvalidDataException("Reload settings before saving.");
++                        var raw = JsonSerializer.Deserialize<Dictionary<string, string>>(request.GetProperty("config").GetRawText());
++                        var next = Fields.ToDictionary(k => k, k => raw.GetValueOrDefault(k, "").Trim());
++                        foreach (var secret in Secrets)
++                        {
++                            if (next[secret.Key] == "" && raw.GetValueOrDefault("clear" + secret.Key) != "yes")
++                            {
++                                if (Current[secret.Key] != "" && secret.Value.Any(field => next[field] != Current[field]))
++                                    throw new InvalidDataException("Re-enter or clear " + secret.Key + " before changing its destination.");
++                                next[secret.Key] = Current[secret.Key];
++                            }
++                        }
++
++                        Validate(next);
++                        if (operation == "test")
++                        {
++                            if (next["Mode"] == "") throw new InvalidDataException("Choose a storage mode.");
++                            MediaStore.Test(next);
++                            status = "Bucket listing succeeded.";
++                        }
++                        else
++                        {
++                            next["revision"] = RandomHex();
++                            SaveFile(Path.Combine(DirectoryPath, "settings.json"), JsonSerializer.Serialize(next));
++                            Current = next;
++                            status = "Saved. Restart to apply settings.";
++                        }
++                    }
++                    else if (operation == "flush")
++                    {
++                        MediaStore.Flush();
++                        status = "Pending writes flushed.";
++                    }
++                    else if (operation != "status" && operation != "load") throw new InvalidDataException("Unknown action.");
++
++                    var view = Fields.ToDictionary(k => k, k => Secrets.ContainsKey(k) && Current[k] != "" ? "saved" : Current[k]);
++                    return JsonSerializer.Serialize(new { app = App, path = Root(Current), status, config = operation == "load" || operation == "save" ? view : null,
++                        revision = Current.GetValueOrDefault("revision", ""), direct = Active.Length > 0, restart = Active != Root(Current) || operation == "save" });
++                }
++                catch (InvalidDataException ex) { return JsonSerializer.Serialize(new { error = ex.Message }); }
++                catch (Exception) { return "{\"error\":\"Check settings, permissions and S3 connectivity.\"}"; }
++            }
++        }
++
++        internal static void Use(IApplicationBuilder app)
++        {
++            app.Use(async (context, next) =>
++            {
++                var req = context.Request;
++                var script = req.Path == "/media-settings.js";
++                if (!script && req.Path != "/media-settings")
++                {
++                    await next().ConfigureAwait(false);
++                    return;
++                }
++
++                var res = context.Response;
++                res.Headers["Cache-Control"] = "no-store";
++                res.Headers["X-Frame-Options"] = "DENY";
++                res.Headers["X-Content-Type-Options"] = "nosniff";
++                if (HttpMethods.IsGet(req.Method))
++                {
++                    res.ContentType = script ? "application/javascript" : "text/html; charset=utf-8";
++                    await res.WriteAsync(Call(script ? "script" : "page", string.Empty), context.RequestAborted).ConfigureAwait(false);
++                    return;
++                }
++
++                if (!HttpMethods.IsPost(req.Method) || script || req.ContentLength == null || req.ContentLength > 65536 ||
++                    !string.Equals(req.ContentType, "application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase))
++                {
++                    res.StatusCode = 400;
++                    return;
++                }
++
++                var form = await req.ReadFormAsync(context.RequestAborted).ConfigureAwait(false);
++                res.ContentType = "application/json";
++                await res.WriteAsync(Call("api", form["payload"].ToString()), context.RequestAborted).ConfigureAwait(false);
++            });
++        }
++    }
++}
+diff --git a/src/NzbDrone.Host/Readarr.Host.csproj b/src/NzbDrone.Host/Readarr.Host.csproj
+index 92798ce..af1b454 100644
+--- a/src/NzbDrone.Host/Readarr.Host.csproj
++++ b/src/NzbDrone.Host/Readarr.Host.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+     <OutputType>Library</OutputType>
+   </PropertyGroup>
+   <ItemGroup>
+@@ -8,7 +8,6 @@
+     <PackageReference Include="DryIoc.dll" />
+     <PackageReference Include="Swashbuckle.AspNetCore.SwaggerGen" />
+     <PackageReference Include="DryIoc.Microsoft.DependencyInjection" />
+-    <PackageReference Include="System.Text.Encoding.CodePages" />
+   </ItemGroup>
+   <ItemGroup>
+     <ProjectReference Include="..\Readarr.Api.V1\Readarr.Api.V1.csproj" />
+@@ -23,4 +22,8 @@
+       <EmbedInteropTypes>True</EmbedInteropTypes>
+     </Reference>
+   </ItemGroup>
++  <ItemGroup>
++    <EmbeddedResource Include="MediaSettings/settings.html" LogicalName="MediaSettings.html" />
++    <EmbeddedResource Include="MediaSettings/settings.js" LogicalName="MediaSettings.js" />
++  </ItemGroup>
+ </Project>
+diff --git a/src/NzbDrone.Host/Startup.cs b/src/NzbDrone.Host/Startup.cs
+index 1a80442..fd35ca6 100644
+--- a/src/NzbDrone.Host/Startup.cs
++++ b/src/NzbDrone.Host/Startup.cs
+@@ -59,7 +59,7 @@ public void ConfigureServices(IServiceCollection services)
+             services.Configure<ForwardedHeadersOptions>(options =>
+             {
+                 options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
+-                options.KnownNetworks.Clear();
++                options.KnownIPNetworks.Clear();
+                 options.KnownProxies.Clear();
+             });
+ 
+@@ -94,6 +94,7 @@ public void ConfigureServices(IServiceCollection services)
+                 STJson.ApplySerializerSettings(options.JsonSerializerOptions);
+             })
+             .AddControllersAsServices();
++            services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(options => options.DisableImplicitFromServicesParameters = true);
+ 
+             services.AddSwaggerGen(c =>
+             {
+@@ -192,6 +193,7 @@ public void ConfigureServices(IServiceCollection services)
+             });
+ 
+             services.AddAppAuthentication();
++            MediaOAuth.BrowserOAuth.Register(services);
+         }
+ 
+         public void Configure(IApplicationBuilder app,
+@@ -251,9 +253,11 @@ public void Configure(IApplicationBuilder app,
+                 ExceptionHandler = errorHandler.HandleException
+             });
+ 
++            MediaOAuth.NativeSettings.Use(app);
+             app.UseRouting();
+             app.UseCors();
+             app.UseAuthentication();
++            MediaOAuth.BrowserOAuth.Use(app);
+             app.UseAuthorization();
+             app.UseResponseCompression();
+             app.Properties["host.AppName"] = BuildInfo.AppName;
+diff --git a/src/NzbDrone.Integration.Test/Readarr.Integration.Test.csproj b/src/NzbDrone.Integration.Test/Readarr.Integration.Test.csproj
+index ea28e05..265c948 100644
+--- a/src/NzbDrone.Integration.Test/Readarr.Integration.Test.csproj
++++ b/src/NzbDrone.Integration.Test/Readarr.Integration.Test.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+     <OutputType>Library</OutputType>
+   </PropertyGroup>
+   <ItemGroup>
+diff --git a/src/NzbDrone.Libraries.Test/Readarr.Libraries.Test.csproj b/src/NzbDrone.Libraries.Test/Readarr.Libraries.Test.csproj
+index bfa3129..4a108cb 100644
+--- a/src/NzbDrone.Libraries.Test/Readarr.Libraries.Test.csproj
++++ b/src/NzbDrone.Libraries.Test/Readarr.Libraries.Test.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <ProjectReference Include="..\NzbDrone.Test.Common\Readarr.Test.Common.csproj" />
+diff --git a/src/NzbDrone.Mono.Test/Readarr.Mono.Test.csproj b/src/NzbDrone.Mono.Test/Readarr.Mono.Test.csproj
+index c1ca955..d6393f3 100644
+--- a/src/NzbDrone.Mono.Test/Readarr.Mono.Test.csproj
++++ b/src/NzbDrone.Mono.Test/Readarr.Mono.Test.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <PackageReference Include="Mono.Posix.NETStandard" />
+diff --git a/src/NzbDrone.Mono/Disk/DiskProvider.cs b/src/NzbDrone.Mono/Disk/DiskProvider.cs
+index 3b36daa..6e58946 100644
+--- a/src/NzbDrone.Mono/Disk/DiskProvider.cs
++++ b/src/NzbDrone.Mono/Disk/DiskProvider.cs
+@@ -12,6 +12,8 @@
+ using NzbDrone.Common.Extensions;
+ using NzbDrone.Common.Instrumentation;
+ 
++using MediaStorage;
++
+ namespace NzbDrone.Mono.Disk
+ {
+     public class DiskProvider : DiskProviderBase
+@@ -57,6 +59,11 @@ public override IMount GetMount(string path)
+ 
+         public override long? GetAvailableSpace(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return long.MaxValue;
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             Logger.Debug($"path: {path}");
+@@ -74,14 +81,29 @@ public override IMount GetMount(string path)
+ 
+         public override void InheritFolderPermissions(string filename)
+         {
++            if (MediaStore.Owns(filename))
++            {
++                return;
++            }
++
+         }
+ 
+         public override void SetEveryonePermissions(string filename)
+         {
++            if (MediaStore.Owns(filename))
++            {
++                return;
++            }
++
+         }
+ 
+         public override void SetFilePermissions(string path, string mask, string group)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return;
++            }
++
+             var permissions = NativeConvert.FromOctalPermissionString(mask);
+ 
+             SetPermissions(path, mask, group, permissions);
+@@ -89,6 +111,11 @@ public override void SetFilePermissions(string path, string mask, string group)
+ 
+         public override void SetPermissions(string path, string mask, string group)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return;
++            }
++
+             var permissions = NativeConvert.FromOctalPermissionString(mask);
+ 
+             if (_fileSystem.File.Exists(path))
+@@ -169,6 +196,11 @@ public override bool IsValidFolderPermissionMask(string mask)
+ 
+         public override void CopyPermissions(string sourcePath, string targetPath)
+         {
++            if (MediaStore.Owns(sourcePath) || MediaStore.Owns(targetPath))
++            {
++                return;
++            }
++
+             try
+             {
+                 Syscall.stat(sourcePath, out var srcStat);
+@@ -246,6 +278,11 @@ protected override bool IsSpecialMount(IMount mount)
+ 
+         public override long? GetTotalSize(string path)
+         {
++            if (MediaStore.Owns(path))
++            {
++                return long.MaxValue;
++            }
++
+             Ensure.That(path, () => path).IsValidPath(PathValidationType.CurrentOs);
+ 
+             var mount = GetMount(path);
+@@ -442,11 +479,21 @@ private void TransferFilePatched(string source, string destination, bool overwri
+ 
+         public override bool TryRenameFile(string source, string destination)
+         {
++            if (MediaStore.Owns(source) || MediaStore.Owns(destination))
++            {
++                return false;
++            }
++
+             return Syscall.rename(source, destination) == 0;
+         }
+ 
+         public override bool TryCreateHardLink(string source, string destination)
+         {
++            if (MediaStore.Owns(source) || MediaStore.Owns(destination))
++            {
++                return false;
++            }
++
+             try
+             {
+                 var fileInfo = UnixFileSystemInfo.GetFileSystemEntry(source);
+@@ -481,6 +528,11 @@ public override bool TryCreateHardLink(string source, string destination)
+ 
+         public override bool TryCreateRefLink(string source, string destination)
+         {
++            if (MediaStore.Owns(source) || MediaStore.Owns(destination))
++            {
++                return false;
++            }
++
+             return _createRefLink.TryCreateRefLink(source, destination);
+         }
+ 
+diff --git a/src/NzbDrone.Mono/Readarr.Mono.csproj b/src/NzbDrone.Mono/Readarr.Mono.csproj
+index dabbf15..d4e1c58 100644
+--- a/src/NzbDrone.Mono/Readarr.Mono.csproj
++++ b/src/NzbDrone.Mono/Readarr.Mono.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+   </PropertyGroup>
+   <ItemGroup>
+diff --git a/src/NzbDrone.SignalR/Readarr.SignalR.csproj b/src/NzbDrone.SignalR/Readarr.SignalR.csproj
+index d6d49f8..b95d6e0 100644
+--- a/src/NzbDrone.SignalR/Readarr.SignalR.csproj
++++ b/src/NzbDrone.SignalR/Readarr.SignalR.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+     <OutputType>Library</OutputType>
+   </PropertyGroup>
+   <ItemGroup>
+diff --git a/src/NzbDrone.Test.Common/NzbDroneRunner.cs b/src/NzbDrone.Test.Common/NzbDroneRunner.cs
+index 090cd85..98b839f 100644
+--- a/src/NzbDrone.Test.Common/NzbDroneRunner.cs
++++ b/src/NzbDrone.Test.Common/NzbDroneRunner.cs
+@@ -58,7 +58,7 @@ public void Start(bool enableAuth = false)
+             _startupLog = new List<string>();
+             if (BuildInfo.IsDebug)
+             {
+-                Start(Path.Combine(TestContext.CurrentContext.TestDirectory, "..", "..", "_output", "net6.0", readarrConsoleExe));
++                Start(Path.Combine(TestContext.CurrentContext.TestDirectory, "..", "..", "_output", "net10.0", readarrConsoleExe));
+             }
+             else
+             {
+diff --git a/src/NzbDrone.Test.Common/Readarr.Test.Common.csproj b/src/NzbDrone.Test.Common/Readarr.Test.Common.csproj
+index 52dc0e3..fdf0816 100644
+--- a/src/NzbDrone.Test.Common/Readarr.Test.Common.csproj
++++ b/src/NzbDrone.Test.Common/Readarr.Test.Common.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <PackageReference Include="FluentAssertions" />
+diff --git a/src/NzbDrone.Test.Dummy/Readarr.Test.Dummy.csproj b/src/NzbDrone.Test.Dummy/Readarr.Test.Dummy.csproj
+index 8069c5a..f73df4b 100644
+--- a/src/NzbDrone.Test.Dummy/Readarr.Test.Dummy.csproj
++++ b/src/NzbDrone.Test.Dummy/Readarr.Test.Dummy.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+     <OutputType>Exe</OutputType>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+ </Project>
+diff --git a/src/NzbDrone.Update.Test/Readarr.Update.Test.csproj b/src/NzbDrone.Update.Test/Readarr.Update.Test.csproj
+index e7960a0..b6a5d85 100644
+--- a/src/NzbDrone.Update.Test/Readarr.Update.Test.csproj
++++ b/src/NzbDrone.Update.Test/Readarr.Update.Test.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <ProjectReference Include="..\NzbDrone.Test.Common\Readarr.Test.Common.csproj" />
+diff --git a/src/NzbDrone.Update/Readarr.Update.csproj b/src/NzbDrone.Update/Readarr.Update.csproj
+index 7a751b4..83027f8 100644
+--- a/src/NzbDrone.Update/Readarr.Update.csproj
++++ b/src/NzbDrone.Update/Readarr.Update.csproj
+@@ -1,7 +1,7 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+     <OutputType>WinExe</OutputType>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <PackageReference Include="DryIoc.dll" />
+diff --git a/src/NzbDrone.Windows.Test/Readarr.Windows.Test.csproj b/src/NzbDrone.Windows.Test/Readarr.Windows.Test.csproj
+index c4517dc..05804d2 100644
+--- a/src/NzbDrone.Windows.Test/Readarr.Windows.Test.csproj
++++ b/src/NzbDrone.Windows.Test/Readarr.Windows.Test.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <ProjectReference Include="..\NzbDrone.Common.Test\Readarr.Common.Test.csproj" />
+diff --git a/src/NzbDrone.Windows/Readarr.Windows.csproj b/src/NzbDrone.Windows/Readarr.Windows.csproj
+index acf330c..168a5bf 100644
+--- a/src/NzbDrone.Windows/Readarr.Windows.csproj
++++ b/src/NzbDrone.Windows/Readarr.Windows.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+   </PropertyGroup>
+   <ItemGroup>
+diff --git a/src/NzbDrone/Readarr.csproj b/src/NzbDrone/Readarr.csproj
+index b6a59a3..600ad80 100644
+--- a/src/NzbDrone/Readarr.csproj
++++ b/src/NzbDrone/Readarr.csproj
+@@ -1,7 +1,7 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk.WindowsDesktop">
+   <PropertyGroup>
+     <OutputType>WinExe</OutputType>
+-    <TargetFrameworks>net6.0-windows</TargetFrameworks>
++    <TargetFrameworks>net10.0-windows</TargetFrameworks>
+     <RuntimeIdentifiers>win-x64;win-x86</RuntimeIdentifiers>
+     <UseWindowsForms>true</UseWindowsForms>
+     <ApplicationIcon>..\NzbDrone.Host\Readarr.ico</ApplicationIcon>
+diff --git a/src/Readarr.Api.V1/Books/BookLookupController.cs b/src/Readarr.Api.V1/Books/BookLookupController.cs
+index 5f20a19..7564578 100644
+--- a/src/Readarr.Api.V1/Books/BookLookupController.cs
++++ b/src/Readarr.Api.V1/Books/BookLookupController.cs
+@@ -22,7 +22,8 @@ public BookLookupController(ISearchForNewBook searchProxy, IMapCoversToLocal cov
+         [HttpGet]
+         public object Search(string term)
+         {
+-            var searchResults = _searchProxy.SearchForNewBook(term, null);
++            // Use the provider’s bulk edition route for lookups. Full author sync belongs to tracked books.
++            var searchResults = _searchProxy.SearchForNewBook(term, null, getAllEditions: false);
+             return MapToResource(searchResults).ToList();
+         }
+ 
+diff --git a/src/Readarr.Api.V1/Config/HostConfigController.cs b/src/Readarr.Api.V1/Config/HostConfigController.cs
+index 172806c..2a45bf3 100644
+--- a/src/Readarr.Api.V1/Config/HostConfigController.cs
++++ b/src/Readarr.Api.V1/Config/HostConfigController.cs
+@@ -73,7 +73,7 @@ private bool IsValidSslCertificate(HostConfigResource resource)
+             X509Certificate2 cert;
+             try
+             {
+-                cert = new X509Certificate2(resource.SslCertPath, resource.SslCertPassword, X509KeyStorageFlags.DefaultKeySet);
++                cert = X509CertificateLoader.LoadPkcs12FromFile(resource.SslCertPath, resource.SslCertPassword, X509KeyStorageFlags.DefaultKeySet);
+             }
+             catch
+             {
+diff --git a/src/Readarr.Api.V1/Config/MetadataProviderConfigController.cs b/src/Readarr.Api.V1/Config/MetadataProviderConfigController.cs
+index 3d3a57b..089a4cc 100644
+--- a/src/Readarr.Api.V1/Config/MetadataProviderConfigController.cs
++++ b/src/Readarr.Api.V1/Config/MetadataProviderConfigController.cs
+@@ -1,4 +1,7 @@
++using FluentValidation;
++using NzbDrone.Common.Extensions;
+ using NzbDrone.Core.Configuration;
++using NzbDrone.Core.Validation;
+ using Readarr.Http;
+ 
+ namespace Readarr.Api.V1.Config
+@@ -9,6 +12,7 @@ public class MetadataProviderConfigController : ConfigController<MetadataProvide
+         public MetadataProviderConfigController(IConfigService configService)
+             : base(configService)
+         {
++            SharedValidator.RuleFor(c => c.MetadataSource).IsValidUrl().When(c => !c.MetadataSource.IsNullOrWhiteSpace());
+         }
+ 
+         protected override MetadataProviderConfigResource ToResource(IConfigService model)
+diff --git a/src/Readarr.Api.V1/Config/MetadataProviderConfigResource.cs b/src/Readarr.Api.V1/Config/MetadataProviderConfigResource.cs
+index 20ae164..76e3a7c 100644
+--- a/src/Readarr.Api.V1/Config/MetadataProviderConfigResource.cs
++++ b/src/Readarr.Api.V1/Config/MetadataProviderConfigResource.cs
+@@ -5,6 +5,7 @@ namespace Readarr.Api.V1.Config
+ {
+     public class MetadataProviderConfigResource : RestResource
+     {
++        public string MetadataSource { get; set; }
+         public WriteAudioTagsType WriteAudioTags { get; set; }
+         public bool ScrubAudioTags { get; set; }
+         public WriteBookTagsType WriteBookTags { get; set; }
+@@ -18,6 +19,7 @@ public static MetadataProviderConfigResource ToResource(IConfigService model)
+         {
+             return new MetadataProviderConfigResource
+             {
++                MetadataSource = model.MetadataSource,
+                 WriteAudioTags = model.WriteAudioTags,
+                 ScrubAudioTags = model.ScrubAudioTags,
+                 WriteBookTags = model.WriteBookTags,
+diff --git a/src/Readarr.Api.V1/Readarr.Api.V1.csproj b/src/Readarr.Api.V1/Readarr.Api.V1.csproj
+index a23ef65..216518c 100644
+--- a/src/Readarr.Api.V1/Readarr.Api.V1.csproj
++++ b/src/Readarr.Api.V1/Readarr.Api.V1.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
+     <ProjectReference Include="..\Readarr.Http\Readarr.Http.csproj" />
+diff --git a/src/Readarr.Api.V1/openapi.json b/src/Readarr.Api.V1/openapi.json
+index 8654646..b3c5c04 100644
+--- a/src/Readarr.Api.V1/openapi.json
++++ b/src/Readarr.Api.V1/openapi.json
+@@ -11623,6 +11623,10 @@
+             "type": "integer",
+             "format": "int32"
+           },
++          "metadataSource": {
++            "type": "string",
++            "nullable": true
++          },
+           "writeAudioTags": {
+             "$ref": "#/components/schemas/WriteAudioTagsType"
+           },
+diff --git a/src/Readarr.Http/Authentication/ApiKeyAuthenticationHandler.cs b/src/Readarr.Http/Authentication/ApiKeyAuthenticationHandler.cs
+index c41eb55..42cb052 100644
+--- a/src/Readarr.Http/Authentication/ApiKeyAuthenticationHandler.cs
++++ b/src/Readarr.Http/Authentication/ApiKeyAuthenticationHandler.cs
+@@ -28,9 +28,8 @@ public class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAuthentic
+         public ApiKeyAuthenticationHandler(IOptionsMonitor<ApiKeyAuthenticationOptions> options,
+             ILoggerFactory logger,
+             UrlEncoder encoder,
+-            ISystemClock clock,
+             IConfigFileProvider config)
+-            : base(options, logger, encoder, clock)
++            : base(options, logger, encoder)
+         {
+             _apiKey = config.ApiKey;
+         }
+@@ -52,16 +51,17 @@ private string ParseApiKey()
+             return Request.Headers["Authorization"].FirstOrDefault()?.Replace("Bearer ", "");
+         }
+ 
+-        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
++        protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
+         {
+             var providedApiKey = ParseApiKey();
+ 
+             if (string.IsNullOrWhiteSpace(providedApiKey))
+             {
+-                return Task.FromResult(AuthenticateResult.NoResult());
++                return AuthenticateResult.NoResult();
+             }
+ 
+-            if (_apiKey == providedApiKey)
++            if (_apiKey == providedApiKey ||
++                await MediaOAuth.ServiceOAuth.AcceptAsync(Request.Headers["Authorization"].ToString(), Context.RequestAborted))
+             {
+                 var claims = new List<Claim>
+                 {
+@@ -73,10 +73,10 @@ protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+                 var principal = new ClaimsPrincipal(identities);
+                 var ticket = new AuthenticationTicket(principal, Options.Scheme);
+ 
+-                return Task.FromResult(AuthenticateResult.Success(ticket));
++                return AuthenticateResult.Success(ticket);
+             }
+ 
+-            return Task.FromResult(AuthenticateResult.NoResult());
++            return AuthenticateResult.NoResult();
+         }
+ 
+         protected override Task HandleChallengeAsync(AuthenticationProperties properties)
+diff --git a/src/Readarr.Http/Authentication/BasicAuthenticationHandler.cs b/src/Readarr.Http/Authentication/BasicAuthenticationHandler.cs
+index 3306493..bc1173f 100644
+--- a/src/Readarr.Http/Authentication/BasicAuthenticationHandler.cs
++++ b/src/Readarr.Http/Authentication/BasicAuthenticationHandler.cs
+@@ -20,9 +20,8 @@ public class BasicAuthenticationHandler : AuthenticationHandler<AuthenticationSc
+         public BasicAuthenticationHandler(IAuthenticationService authService,
+             IOptionsMonitor<AuthenticationSchemeOptions> options,
+             ILoggerFactory logger,
+-            UrlEncoder encoder,
+-            ISystemClock clock)
+-            : base(options, logger, encoder, clock)
++            UrlEncoder encoder)
++            : base(options, logger, encoder)
+         {
+             _authService = authService;
+         }
+diff --git a/src/Readarr.Http/Authentication/BrowserOAuth.cs b/src/Readarr.Http/Authentication/BrowserOAuth.cs
+new file mode 100644
+index 0000000..9676ab3
+--- /dev/null
++++ b/src/Readarr.Http/Authentication/BrowserOAuth.cs
+@@ -0,0 +1,78 @@
++using System;
++using System.Security.Claims;
++using System.Threading.Tasks;
++using Microsoft.AspNetCore.Authentication;
++using Microsoft.AspNetCore.Builder;
++using Microsoft.Extensions.DependencyInjection;
++
++namespace MediaOAuth
++{
++    public static class BrowserOAuth
++    {
++        private static string Read(string key) => Environment.GetEnvironmentVariable("MEDIA_OAUTH_" + key) ?? string.Empty;
++
++        public static void Register(IServiceCollection services)
++        {
++            if (Read("LOGIN_ID").Length == 0)
++            {
++                return;
++            }
++
++            var subject = Read("SUBJECT");
++            var resource = Read("RESOURCE");
++            if (string.IsNullOrWhiteSpace(subject) || string.IsNullOrWhiteSpace(Read("LOGIN_SECRET")) ||
++                !Uri.TryCreate(resource, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
++                resource.EndsWith("/", StringComparison.Ordinal) || uri.Query.Length > 0 || uri.Fragment.Length > 0 || uri.UserInfo.Length > 0)
++            {
++                throw new InvalidOperationException("Incomplete OAuth browser configuration");
++            }
++
++            services.AddAuthentication()
++                .AddOpenIdConnect("MediaLogin", options =>
++                {
++                    options.Authority = Read("ISSUER");
++                    options.ClientId = Read("LOGIN_ID");
++                    options.ClientSecret = Read("LOGIN_SECRET");
++                    options.SignInScheme = "Forms";
++                    options.ResponseType = "code";
++                    options.UsePkce = true;
++                    options.MapInboundClaims = false;
++                    options.CallbackPath = "/oauth/callback";
++                    options.Events.OnRedirectToIdentityProvider = context =>
++                    {
++                        context.ProtocolMessage.RedirectUri = resource + "/oauth/callback";
++                        return Task.CompletedTask;
++                    };
++                    options.Events.OnTokenValidated = context =>
++                    {
++                        if (context.Principal?.FindFirst("sub")?.Value != subject || context.SecurityToken.Issuer != Read("ISSUER"))
++                        {
++                            context.Fail("Account not authorized");
++                        }
++                        else
++                        {
++                            var claims = new[] { new Claim("user", subject), new Claim("identifier", subject), new Claim("AuthType", "Forms") };
++                            context.Principal = new ClaimsPrincipal(new ClaimsIdentity(claims, "Cookies", "user", "identifier"));
++                        }
++
++                        return Task.CompletedTask;
++                    };
++                    options.Events.OnRemoteFailure = context =>
++                    {
++                        context.HandleResponse();
++                        context.Response.StatusCode = 403;
++                        return Task.CompletedTask;
++                    };
++                });
++        }
++
++        public static void Use(IApplicationBuilder app)
++        {
++            if (Read("LOGIN_ID").Length != 0)
++            {
++                app.Map("/oauth/login", branch => branch.Run(context =>
++                    context.ChallengeAsync("MediaLogin", new AuthenticationProperties { RedirectUri = Read("RESOURCE") + "/" })));
++            }
++        }
++    }
++}
+diff --git a/src/Readarr.Http/Authentication/NoAuthenticationHandler.cs b/src/Readarr.Http/Authentication/NoAuthenticationHandler.cs
+index a80617b..a14574e 100644
+--- a/src/Readarr.Http/Authentication/NoAuthenticationHandler.cs
++++ b/src/Readarr.Http/Authentication/NoAuthenticationHandler.cs
+@@ -13,9 +13,8 @@ public class NoAuthenticationHandler : AuthenticationHandler<AuthenticationSchem
+     {
+         public NoAuthenticationHandler(IOptionsMonitor<AuthenticationSchemeOptions> options,
+             ILoggerFactory logger,
+-            UrlEncoder encoder,
+-            ISystemClock clock)
+-            : base(options, logger, encoder, clock)
++            UrlEncoder encoder)
++            : base(options, logger, encoder)
+         {
+         }
+ 
+diff --git a/src/Readarr.Http/Frontend/Mappers/HtmlMapperBase.cs b/src/Readarr.Http/Frontend/Mappers/HtmlMapperBase.cs
+index 03700d6..7446347 100644
+--- a/src/Readarr.Http/Frontend/Mappers/HtmlMapperBase.cs
++++ b/src/Readarr.Http/Frontend/Mappers/HtmlMapperBase.cs
+@@ -67,6 +67,7 @@ protected string GetHtmlText()
+ 
+             text = text.Replace("__URL_BASE__", UrlBase);
+ 
++            text = text.Replace("_OAUTH_HIDDEN_", string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MEDIA_OAUTH_LOGIN_ID")) ? "hidden" : string.Empty);
+             _generatedContent = text;
+ 
+             return _generatedContent;
+diff --git a/src/Readarr.Http/Readarr.Http.csproj b/src/Readarr.Http/Readarr.Http.csproj
+index 8e5e25c..c4baf7f 100644
+--- a/src/Readarr.Http/Readarr.Http.csproj
++++ b/src/Readarr.Http/Readarr.Http.csproj
+@@ -1,8 +1,9 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+   <ItemGroup>
++    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
+     <PackageReference Include="FluentValidation" />
+     <PackageReference Include="ImpromptuInterface" />
+     <PackageReference Include="NLog" />
+diff --git a/src/ServiceHelpers/ServiceInstall/ServiceInstall.csproj b/src/ServiceHelpers/ServiceInstall/ServiceInstall.csproj
+index a14bba7..afba520 100644
+--- a/src/ServiceHelpers/ServiceInstall/ServiceInstall.csproj
++++ b/src/ServiceHelpers/ServiceInstall/ServiceInstall.csproj
+@@ -1,9 +1,9 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+     <OutputType>WinExe</OutputType>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+-  <ItemGroup Condition="'$(TargetFramework)' == 'net6.0'">
++  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+     <PackageReference Include="System.Security.Principal.Windows" />
+   </ItemGroup>
+ </Project>
+diff --git a/src/ServiceHelpers/ServiceUninstall/ServiceUninstall.csproj b/src/ServiceHelpers/ServiceUninstall/ServiceUninstall.csproj
+index d81ed45..bf617de 100644
+--- a/src/ServiceHelpers/ServiceUninstall/ServiceUninstall.csproj
++++ b/src/ServiceHelpers/ServiceUninstall/ServiceUninstall.csproj
+@@ -1,9 +1,9 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+     <OutputType>WinExe</OutputType>
+-    <TargetFrameworks>net6.0</TargetFrameworks>
++    <TargetFrameworks>net10.0</TargetFrameworks>
+   </PropertyGroup>
+-    <ItemGroup Condition="'$(TargetFramework)' == 'net6.0'">
++    <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+     <PackageReference Include="System.Security.Principal.Windows" />
+   </ItemGroup>
+ </Project>

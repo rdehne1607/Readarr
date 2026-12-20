@@ -14,6 +14,11 @@ function Settings() {
       />
 
       <PageContentBody>
+        <a className={styles.link} href={`${window.Readarr.urlBase}/media-settings`}>
+          Storage and OAuth
+        </a>
+        <div className={styles.summary}>S3 buckets and service credentials</div>
+
         <Link
           className={styles.link}
           to="/settings/mediamanagement"

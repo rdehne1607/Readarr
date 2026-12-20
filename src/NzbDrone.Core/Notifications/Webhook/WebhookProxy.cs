@@ -38,7 +38,11 @@ namespace NzbDrone.Core.Notifications.Webhook
                 request.Headers.ContentType = "application/json";
                 request.SetContent(body.ToJson());
 
-                if (settings.Username.IsNotNullOrWhiteSpace() || settings.Password.IsNotNullOrWhiteSpace())
+                if (settings.UseOAuth)
+                {
+                    request.Headers.Add("X-Api-Key", "oauth");
+                }
+                else if (settings.Username.IsNotNullOrWhiteSpace() || settings.Password.IsNotNullOrWhiteSpace())
                 {
                     request.Credentials = new BasicNetworkCredential(settings.Username, settings.Password);
                 }

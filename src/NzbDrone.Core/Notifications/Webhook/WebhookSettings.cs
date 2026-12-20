@@ -35,6 +35,9 @@ namespace NzbDrone.Core.Notifications.Webhook
         [FieldDefinition(3, Label = "Password", Type = FieldType.Password, Privacy = PrivacyLevel.Password)]
         public string Password { get; set; }
 
+        [FieldDefinition(4, Label = "OAuth client credentials", Type = FieldType.Checkbox, HelpText = "Requires a configured HTTPS OAuth target. Leave username and password blank.")]
+        public bool UseOAuth { get; set; }
+
         public NzbDroneValidationResult Validate()
         {
             return new NzbDroneValidationResult(Validator.Validate(this));

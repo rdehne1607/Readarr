@@ -62,7 +62,7 @@ namespace NzbDrone.Host
             services.Configure<ForwardedHeadersOptions>(options =>
             {
                 options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
-                options.KnownNetworks.Clear();
+                options.KnownIPNetworks.Clear();
                 options.KnownProxies.Clear();
             });
 
@@ -195,6 +195,7 @@ namespace NzbDrone.Host
             });
 
             services.AddAppAuthentication();
+            MediaOAuth.BrowserOAuth.Register(services);
         }
 
         public void Configure(IApplicationBuilder app,
@@ -255,9 +256,11 @@ namespace NzbDrone.Host
                 ExceptionHandler = errorHandler.HandleException
             });
 
+            MediaOAuth.NativeSettings.Use(app);
             app.UseRouting();
             app.UseCors();
             app.UseAuthentication();
+            MediaOAuth.BrowserOAuth.Use(app);
             app.UseAuthorization();
             app.UseResponseCompression();
             app.Properties["host.AppName"] = BuildInfo.AppName;

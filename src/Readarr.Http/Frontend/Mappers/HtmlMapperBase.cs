@@ -67,6 +67,7 @@ namespace Readarr.Http.Frontend.Mappers
 
             text = text.Replace("__URL_BASE__", UrlBase);
 
+            text = text.Replace("_OAUTH_HIDDEN_", string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MEDIA_OAUTH_LOGIN_ID")) ? "hidden" : string.Empty);
             _generatedContent = text;
 
             return _generatedContent;

@@ -25,6 +25,7 @@ namespace NzbDrone.Common.Disk
         {
         }
 
+        [System.Obsolete("Formatter-based serialization is obsolete.")]
         protected DestinationAlreadyExistsException(SerializationInfo info, StreamingContext context)
             : base(info, context)
         {

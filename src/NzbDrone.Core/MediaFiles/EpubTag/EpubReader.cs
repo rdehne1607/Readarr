@@ -25,14 +25,14 @@ namespace VersOne.Epub
         /// <returns></returns>
         public static Task<EpubBookRef> OpenBookAsync(string filePath)
         {
-            if (!File.Exists(filePath))
+            if (!MediaStorage.MediaStore.Exists(filePath))
             {
                 if (!filePath.StartsWith(@"\\?\"))
                 {
                     filePath = @"\\?\" + filePath;
                 }
 
-                if (!File.Exists(filePath))
+                if (!MediaStorage.MediaStore.Exists(filePath))
                 {
                     throw new FileNotFoundException("Specified epub file not found.", filePath);
                 }
@@ -63,7 +63,7 @@ namespace VersOne.Epub
 
         private static ZipArchive GetZipArchive(string filePath)
         {
-            return ZipFile.OpenRead(filePath);
+            return MediaStorage.MediaStore.Owns(filePath) ? new ZipArchive(MediaStorage.MediaStore.Open(filePath), ZipArchiveMode.Read) : ZipFile.OpenRead(filePath);
         }
     }
 }

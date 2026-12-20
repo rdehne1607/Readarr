@@ -136,7 +136,7 @@ namespace NzbDrone.Core.MediaFiles
             TagLib.File file = null;
             try
             {
-                file = TagLib.File.Create(path);
+                file = MediaStorage.MediaStore.Owns(path) ? TagLib.File.Create(new ObjectTagFile(path)) : TagLib.File.Create(path);
                 file.RemoveTags(TagLib.TagTypes.AllTags);
                 file.Save();
             }

@@ -6,6 +6,7 @@ import Form from 'Components/Form/Form';
 import FormGroup from 'Components/Form/FormGroup';
 import FormInputGroup from 'Components/Form/FormInputGroup';
 import FormLabel from 'Components/Form/FormLabel';
+import Button from 'Components/Link/Button';
 import LoadingIndicator from 'Components/Loading/LoadingIndicator';
 import { inputTypes, kinds } from 'Helpers/Props';
 import translate from 'Utilities/String/translate';
@@ -85,6 +86,21 @@ function MetadataProvider(props) {
       {
         hasSettings && !isFetching && !error &&
           <Form>
+            <FieldSet legend={translate('MetadataSource')}>
+              <FormGroup>
+                <FormLabel>{translate('MetadataSource')}</FormLabel>
+                <FormInputGroup
+                  type={inputTypes.TEXT}
+                  name="metadataSource"
+                  helpText={translate('SelfHostedBooksHelp')}
+                  onChange={onInputChange}
+                  {...settings.metadataSource}
+                />
+              </FormGroup>
+              <Button onPress={() => onInputChange({ name: 'metadataSource', value: 'http://rreading-glasses:8788' })}>
+                {translate('UseReadingGlasses')}
+              </Button>
+            </FieldSet>
             <FieldSet legend={translate('CalibreMetadata')}>
               <FormGroup>
                 <FormLabel>

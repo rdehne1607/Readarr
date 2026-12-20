@@ -59,7 +59,7 @@ namespace NzbDrone.Core.MediaFiles
             TagLib.File file = null;
             try
             {
-                file = TagLib.File.Create(path);
+                file = MediaStorage.MediaStore.Owns(path) ? TagLib.File.Create(new ObjectTagFile(path)) : TagLib.File.Create(path);
                 var tag = file.Tag;
 
                 Title = tag.Title ?? tag.TitleSort;
@@ -208,7 +208,7 @@ namespace NzbDrone.Core.MediaFiles
             try
             {
                 // Taglib File.Length is unreliable so use System.IO
-                var size = new System.IO.FileInfo(path).Length;
+                var size = MediaStorage.MediaStore.Owns(path) ? MediaStorage.MediaStore.Info(path).Size : new System.IO.FileInfo(path).Length;
                 var duration = file.Properties.Duration.TotalSeconds;
                 bitrate = (int)((size * 8L) / (duration * 1024));
 
@@ -313,7 +313,7 @@ namespace NzbDrone.Core.MediaFiles
             TagLib.File file = null;
             try
             {
-                file = TagLib.File.Create(path);
+                file = MediaStorage.MediaStore.Owns(path) ? TagLib.File.Create(new ObjectTagFile(path)) : TagLib.File.Create(path);
                 var tag = file.Tag;
 
                 // do the ones with direct support in TagLib

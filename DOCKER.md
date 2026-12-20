@@ -97,7 +97,7 @@ The CI workflow:
 ## Multi-Stage Build Details
 
 ### Stage 1: Backend Builder
-- Uses .NET 6.0 SDK Alpine image
+- Uses .NET 10.0 SDK Alpine image
 - Builds all .NET projects
 - Publishes for multiple platforms
 

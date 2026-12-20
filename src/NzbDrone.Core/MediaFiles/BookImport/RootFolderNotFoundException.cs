@@ -20,6 +20,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
         {
         }
 
+        [System.Obsolete("Formatter-based serialization is obsolete.")]
         protected RootFolderNotFoundException(SerializationInfo info, StreamingContext context)
             : base(info, context)
         {

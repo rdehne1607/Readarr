@@ -581,6 +581,8 @@
   "MetadataProviderSource": "Metadata Provider Source",
   "MetadataSettings": "Metadata Settings",
   "MetadataSettingsSummary": "Create metadata files when books are imported or author are refreshed",
+  "SelfHostedBooksHelp": "Enter the rreading-glasses base URL, including any proxy prefix. Change the example hostname to match your server. Leave blank for the configured default.",
+  "UseReadingGlasses": "Use self-hosted rreading-glasses",
   "MetadataSource": "Metadata Source",
   "MetadataSourceHelpText": "Alternative Metadata Source (Leave blank for default)",
   "MinFormatScoreHelpText": "Minimum custom format score allowed to download",

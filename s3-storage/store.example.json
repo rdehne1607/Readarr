@@ -1,0 +1,10 @@
+[
+  {
+    "uri": "s3://replace-with-your-bucket/books",
+    "mount": "/srv/media/books",
+    "cache": "/var/cache/media-s3/readarr",
+    "region": "us-east-1",
+    "cacheGiB": 20,
+    "readOnly": false
+  }
+]
